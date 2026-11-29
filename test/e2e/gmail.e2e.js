@@ -146,6 +146,44 @@ describe('Gmail intake in the browser', { skip: !executablePath && 'no Chrome/Ed
         await page.locator(byId('reviewDialog')).getByRole('button', { name: 'Close' }).click();
     });
 
+    test('Inbox tab lists the Gmail inbox live with each e-mail\'s result and opens the order', async () => {
+        // not yet picked up by the intake / not a PO e-mail
+        fake.addMessage({ subject: 'Purchase Order PO-E2E-NEW', receivedAt: Date.now() - 1000, attachments: [{ fileName: 'po-e2e-new.csv', mimeType: 'text/csv', content: csv('PO-E2E-NEW') }] });
+        fake.addMessage({ subject: 'Team lunch', receivedAt: Date.now(), attachments: [{ fileName: 'menu.png', mimeType: 'image/png', content: 'x' }] });
+        const rowCount = (n) => page.waitForFunction(([v, c]) => sap.ui.require('sap/ui/core/Element').getElementById(v).getModel('inbox').getProperty('/rows').length === c, [VIEW, n]);
+
+        await page.locator(byId('gmailButton')).click();
+        await idle('gmailDialog');
+        await page.locator(byId('gmailTabs')).getByText('Inbox', { exact: true }).click();
+        await rowCount(3);
+        const rows = await model('inbox', '/rows');
+        assert.deepEqual(rows.map((r) => r.resultText), ['Not a PO e-mail', 'Not processed yet', 'Needs attention']);
+        const mail = rows.find((r) => r.subject === 'Purchase Order PO-E2E-MAIL');
+        assert.equal(mail.sender, 'Jane Buyer <jane@acme.example>');
+        assert.equal(mail.attachments[0].resultText, 'PO PO-E2E-MAIL needs review'); // no customer identified
+        assert.match(mail.gmailUrl, /^https:\/\/mail\.google\.com\//);
+        assert.deepEqual((await model('inbox', '/categories')).map((c) => c.label),
+            ['All (3)', 'Order Created (0)', 'Needs Attention (1)', 'In Progress (1)', 'Ignored (1)']);
+
+        // filter + search
+        await page.locator(byId('gmailInboxCategory')).getByText('Ignored (1)').click();
+        await rowCount(1);
+        assert.equal((await model('inbox', '/rows'))[0].subject, 'Team lunch');
+        await page.locator(byId('gmailInboxCategory')).getByText('All (3)').click();
+        await page.locator(`${byId('gmailInboxSearch')} input`).fill('PO-E2E-MAIL');
+        await rowCount(1);
+        await page.locator(`${byId('gmailInboxSearch')} input`).fill('');
+        await rowCount(3);
+
+        // the attachment link opens the existing review dialog on top of the Gmail dialog
+        await page.locator(byId('gmailInboxTable')).getByText('po-e2e-mail.csv').click();
+        await idle('reviewDialog');
+        assert.equal(await page.locator(byId('reviewEmailSubject')).innerText(), 'Purchase Order PO-E2E-MAIL');
+        await page.locator(byId('reviewDialog')).getByRole('button', { name: 'Close' }).click();
+        await page.locator(byId('gmailTabs')).getByText('Settings', { exact: true }).click();
+        await page.locator(byId('gmailDialog')).getByRole('button', { name: 'Close' }).click();
+    });
+
     test('manual upload still works and is labelled Manual Upload', async () => {
         await page.locator('.sapMITBFilter', { hasText: 'PO Upload' }).first().click();
         const file = path.join(tokenDir, 'po-e2e-manual.csv');

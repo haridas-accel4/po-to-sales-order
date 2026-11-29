@@ -6,12 +6,18 @@ sap.ui.define([
     "sap/ui/Device",
     "sap/m/MessageToast",
     "sap/m/MessageBox",
-    "po2so/salesorder/model/gmailLogic"
-], function (BaseObject, Fragment, DateFormat, JSONModel, Device, MessageToast, MessageBox, gmailLogic) {
+    "po2so/salesorder/model/gmailLogic",
+    "po2so/salesorder/model/gmailInboxLogic"
+], function (BaseObject, Fragment, DateFormat, JSONModel, Device, MessageToast, MessageBox, gmailLogic, gmailInboxLogic) {
     "use strict";
 
     const dateTimeFormat = DateFormat.getDateTimeInstance({ style: "medium" });
     const formatDateTime = function (iso) { return dateTimeFormat.format(new Date(iso)); };
+    const timeFormat = DateFormat.getTimeInstance({ style: "medium" });
+
+    /** Inbox tab: re-read Gmail this often while the tab is shown. */
+    const INBOX_REFRESH_MS = 60 * 1000;
+    const DIALOG_WIDTH = { settings: "36rem", inbox: "72rem" };
 
     async function request(url, options) {
         const response = await fetch(url, Object.assign({ headers: { "Content-Type": "application/json", Accept: "application/json" } }, options));
@@ -38,15 +44,25 @@ sap.ui.define([
         /**
          * @param {sap.ui.core.mvc.View} view
          * @param {string} serviceUrl OData service root (with trailing slash)
-         * @param {{onChanged:function}} hooks onChanged is called after new orders may have arrived
+         * @param {{onChanged:function, openOrder:function(string)}} hooks onChanged is called after new orders may
+         *        have arrived; openOrder opens an inbound order (Inbox tab)
          */
         constructor: function (view, serviceUrl, hooks) {
             BaseObject.call(this);
             this._view = view;
             this._serviceUrl = serviceUrl;
             this._hooks = hooks || {};
-            this._model = new JSONModel({ status: null, view: gmailLogic.statusView(null, formatDateTime), problems: [] });
+            this._model = new JSONModel({ status: null, view: gmailLogic.statusView(null, formatDateTime) });
             view.setModel(this._model, "gmail");
+
+            // Inbox tab: latest e-mails read live from Gmail
+            this._inboxRows = [];
+            this._inboxModel = new JSONModel({
+                category: "ALL", search: "", categories: [], rows: [],
+                infoText: "", infoType: "Information", noDataText: "Loading…"
+            });
+            view.setModel(this._inboxModel, "inbox");
+            this._updateInboxCategories();
         },
 
         open: async function () {
@@ -59,25 +75,18 @@ sap.ui.define([
             await this.load();
         },
 
-        /** Reload status and the latest problem attachments. */
+        /** Reload the connection and polling status. */
         load: async function () {
             const dialog = this._dialog && this._dialog.isOpen() ? this._dialog : null;
             if (dialog) {
                 dialog.setBusy(true);
             }
             try {
-                const [status, problems] = await Promise.all([
-                    request(this._serviceUrl + "gmailStatus()", { method: "GET" }),
-                    request(this._serviceUrl + "EmailAttachments?$filter=status ne 'PROCESSED'&$orderby=modifiedAt desc&$top=10" +
-                        "&$select=fileName,status,errorMessage&$expand=message($select=sender)", { method: "GET" })
-                ]);
+                const status = await request(this._serviceUrl + "gmailStatus()", { method: "GET" });
                 if (!status.ok) {
                     throw new Error(errorMessage(status));
                 }
                 this._setStatus(status.body);
-                this._model.setProperty("/problems", problems.ok ? (problems.body.value || []).map(function (a) {
-                    return { fileName: a.fileName, status: a.status, errorMessage: a.errorMessage, sender: a.message ? a.message.sender : "" };
-                }) : []);
             } catch (error) {
                 MessageBox.error("The Gmail status could not be loaded.", { details: error.message || String(error) });
             } finally {
@@ -94,6 +103,9 @@ sap.ui.define([
 
         onRefreshStatus: function () {
             this.load();
+            if (this._isInboxShown()) {
+                this.loadInbox(true);
+            }
         },
 
         onConnect: function () {
@@ -150,10 +162,115 @@ sap.ui.define([
                 this._dialog.setBusy(false);
             }
             await this.load();
+            if (this._isInboxShown()) {
+                await this.loadInbox(true);
+            }
         },
 
         onClose: function () {
             this._dialog.close();
+        },
+
+        // ------------------------------------------------------------------ Inbox tab
+
+        _isInboxShown: function () {
+            return !!this._dialog && this._dialog.isOpen() && this._tabs().getSelectedKey() === "inbox";
+        },
+
+        _tabs: function () {
+            return Fragment.byId(this._view.getId(), "gmailTabs");
+        },
+
+        onTabSelect: function () {
+            const key = this._tabs().getSelectedKey();
+            this._dialog.setContentWidth(DIALOG_WIDTH[key] || DIALOG_WIDTH.settings);
+            if (key === "inbox") {
+                this.loadInbox(true);
+                this._startInboxRefresh();
+            } else {
+                this._stopInboxRefresh();
+            }
+        },
+
+        /** Read the latest e-mails from Gmail; `showBusy` false for the silent background refresh. */
+        loadInbox: async function (showBusy) {
+            const table = Fragment.byId(this._view.getId(), "gmailInboxTable");
+            if (showBusy && table) {
+                table.setBusy(true);
+            }
+            try {
+                const result = await request(this._serviceUrl + gmailInboxLogic.QUERY, { method: "GET" });
+                if (!result.ok) {
+                    throw new Error(errorMessage(result));
+                }
+                this._inboxRows = (result.body.value || []).map(function (m) { return gmailInboxLogic.toRow(m, formatDateTime); });
+                this._inboxModel.setProperty("/infoType", "Information");
+                this._inboxModel.setProperty("/infoText", "Latest " + gmailInboxLogic.PAGE_SIZE + " e-mails of the Gmail inbox, read live from Gmail. " +
+                    "Updates every " + (INBOX_REFRESH_MS / 1000) + " seconds while this tab is open. Last updated " + timeFormat.format(new Date()) + ".");
+            } catch (error) {
+                this._inboxRows = [];
+                this._inboxModel.setProperty("/infoType", "Error");
+                this._inboxModel.setProperty("/infoText", "The Gmail inbox could not be read: " + (error.message || String(error)));
+            } finally {
+                if (table) {
+                    table.setBusy(false);
+                }
+            }
+            this._updateInboxCategories();
+            this._applyInboxFilter();
+        },
+
+        _updateInboxCategories: function () {
+            const counts = gmailInboxLogic.countByCategory(this._inboxRows);
+            this._inboxModel.setProperty("/categories", gmailInboxLogic.CATEGORIES.map(function (c) {
+                return { key: c.key, label: c.text + " (" + (counts[c.key] || 0) + ")" };
+            }));
+        },
+
+        _applyInboxFilter: function () {
+            const data = this._inboxModel.getData();
+            this._inboxModel.setProperty("/rows", gmailInboxLogic.filterRows(this._inboxRows, data.category, data.search));
+            this._inboxModel.setProperty("/noDataText", this._inboxRows.length ? "No e-mails match the selected filter." : "No e-mails.");
+        },
+
+        _startInboxRefresh: function () {
+            this._stopInboxRefresh();
+            this._inboxTimer = setInterval(function () {
+                if (this._isInboxShown() && !document.hidden) {
+                    this.loadInbox(false);
+                }
+            }.bind(this), INBOX_REFRESH_MS);
+        },
+
+        _stopInboxRefresh: function () {
+            if (this._inboxTimer) {
+                clearInterval(this._inboxTimer);
+                this._inboxTimer = null;
+            }
+        },
+
+        onInboxFilter: function () {
+            this._applyInboxFilter();
+        },
+
+        /** Row press: open the order when the e-mail produced exactly one. */
+        onInboxRowPress: function (event) {
+            const row = event.getSource().getBindingContext("inbox").getObject();
+            if (row.singleOrderId && this._hooks.openOrder) {
+                this._hooks.openOrder(row.singleOrderId);
+            }
+        },
+
+        /** Attachment link: open the order created from that attachment. */
+        onInboxAttachmentPress: function (event) {
+            const attachment = event.getSource().getBindingContext("inbox").getObject();
+            if (attachment.orderId && this._hooks.openOrder) {
+                this._hooks.openOrder(attachment.orderId);
+            }
+        },
+
+        onAfterClose: function () {
+            this._stopInboxRefresh();
         },
 
         /** Handle the redirect back from /auth/gmail/callback (?gmail=connected | error). */
