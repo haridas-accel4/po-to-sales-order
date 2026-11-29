@@ -144,6 +144,21 @@ export default class SalesOrderService extends cds.ApplicationService {
             }
         });
 
+        // live, read-only view of the Gmail INBOX (no processing)
+        this.on('gmailInbox', async (req) => {
+            const { max } = req.data;
+            if (max !== null && max !== undefined && !(Number.isInteger(max) && max >= 1 && max <= gmail.INBOX_MAX)) {
+                return req.reject({ status: 400, code: 'INVALID_MAX', target: 'max', message: `max must be a whole number from 1 to ${gmail.INBOX_MAX}.` });
+            }
+            try {
+                return await gmail.listInbox({ max: max ?? gmail.INBOX_DEFAULT });
+            } catch (e) {
+                const known = e instanceof gmail.GmailNotConnectedError || e.status;
+                if (!known) throw e;
+                return req.reject({ status: e.status ?? 409, code: e.code ?? 'GMAIL_NOT_CONNECTED', message: e.message });
+            }
+        });
+
         this.on('disconnectGmail', async () => {
             await gmail.disconnect();
             return gmail.getStatus();

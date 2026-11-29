@@ -5,7 +5,8 @@ import { createGmailClient } from './gmail-client.js';
 import { authorizedClient, exchangeCode, revokeToken } from './oauth.js';
 import { GmailAuthError, readSyncState, syncMailbox, writeSyncState } from './intake.js';
 import { clearCredentials, loadCredentials, saveCredentials } from './token-store.js';
-import { safeErrorMessage } from './retry.js';
+import { isAuthError, safeErrorMessage, withRetry } from './retry.js';
+import { parseMessage, selectAttachments } from './email-filter.js';
 
 /**
  * Gmail integration facade used by the service, the OAuth routes and server.js:
@@ -97,6 +98,93 @@ export async function getStatus(config = getGmailConfig()) {
         attachmentsFailed: await count(EmailAttachments, { status: { in: ['FAILED', 'REJECTED'] } }),
         keywords: config.keywords.map((k) => (typeof k === 'string' ? k : k.term)).join(', '),
     };
+}
+
+// ---------------------------------------------------------------- live inbox (read-only)
+
+export const INBOX_DEFAULT = 50;
+export const INBOX_MAX = 100;
+
+/**
+ * The latest e-mails in the Gmail INBOX, read live from Gmail, each with what the intake
+ * made of it. Read-only: nothing is processed, downloaded (attachments), labelled or marked.
+ *
+ * status: the intake status (COMPLETED, IGNORED, RETRY, FAILED, PROCESSING) or, for an e-mail
+ * the intake has not handled: NOT_PROCESSED (picked up by the next check), BEFORE_CONNECT
+ * (received before Gmail was connected; only imported with a backfill) or NO_PO_ATTACHMENT
+ * (no PDF/XLSX/CSV attachment; never read by the intake).
+ *
+ * @param {{max?:number}} [options]
+ */
+export async function listInbox({ max = INBOX_DEFAULT } = {}, config = getGmailConfig()) {
+    const creds = isConfigured(config) ? loadCredentials(config) : null;
+    if (!creds) throw new GmailNotConnectedError();
+    const limit = Math.min(Math.max(Number.isInteger(max) ? max : INBOX_DEFAULT, 1), INBOX_MAX);
+    const client = apiClient(creds, config);
+    const retry = config.retry;
+
+    let messages;
+    try {
+        const ids = [];
+        let pageToken;
+        do {
+            const page = await withRetry(() => client.listMessageIds('in:inbox', pageToken), retry);
+            ids.push(...page.ids);
+            pageToken = page.nextPageToken;
+        } while (pageToken && ids.length < limit);
+        messages = [];
+        const wanted = ids.slice(0, limit);
+        for (let i = 0; i < wanted.length; i += 10) { // 10 parallel reads at a time
+            const chunk = await Promise.all(wanted.slice(i, i + 10).map((id) => withRetry(() => client.getMessage(id), retry)));
+            messages.push(...chunk.map(parseMessage));
+        }
+    } catch (e) {
+        if (isAuthError(e)) throw Object.assign(new GmailAuthError(e), { status: 409, code: 'GMAIL_RECONNECT_REQUIRED' });
+        throw Object.assign(new Error(`Gmail inbox could not be read: ${safeErrorMessage(e)}`), { status: 502, code: 'GMAIL_INBOX_FAILED' });
+    }
+
+    const mailbox = creds.emailAddress ?? (await readSyncState()).emailAddress;
+    const { EmailMessages } = cds.entities('po2so');
+    const known = messages.length ? await SELECT.from(EmailMessages)
+        .columns((m) => {
+            m.gmailMessageId, m.status, m.ignoreReason, m.lastError, m.attempts;
+            m.attachments((a) => {
+                a.partId, a.fileName, a.status, a.errorMessage, a.attempts;
+                a.inboundOrder((o) => { o.ID, o.status, o.customerPoNumber, o.customerId, o.salesOrderNumber; });
+            });
+        })
+        .where({ mailbox, gmailMessageId: { in: messages.map((m) => m.id) } }) : [];
+    const byId = new Map(known.map((k) => [k.gmailMessageId, k]));
+    const connectedAt = Date.parse((await readSyncState()).connectedAt ?? '') || 0;
+
+    return messages.map((m) => {
+        const k = byId.get(m.id);
+        const { supported } = selectAttachments(m.attachments, config.attachmentExtensions);
+        let status = k?.status;
+        if (!status) {
+            if (!supported.length) status = 'NO_PO_ATTACHMENT';
+            else if (connectedAt && Date.parse(m.receivedAt ?? '') < connectedAt) status = 'BEFORE_CONNECT';
+            else status = 'NOT_PROCESSED';
+        }
+        const attachments = k
+            ? [...(k.attachments ?? [])].sort((a, b) => String(a.partId).localeCompare(String(b.partId)))
+                .map(({ partId, ...a }) => ({ ...a, inboundOrder: a.inboundOrder ?? null }))
+            : supported.map((a) => ({ fileName: a.fileName, status: null, errorMessage: null, attempts: 0, inboundOrder: null }));
+        return {
+            ID: m.id,
+            threadId: m.threadId,
+            sender: m.sender,
+            subject: m.subject,
+            receivedAt: m.receivedAt,
+            status,
+            ignoreReason: k?.ignoreReason ?? null,
+            lastError: k?.lastError ?? null,
+            attempts: k?.attempts ?? 0,
+            fileNames: m.attachments.filter((a) => a.fileName && !a.inline).map((a) => a.fileName).join(', ').slice(0, 1000),
+            gmailUrl: `https://mail.google.com/mail/?authuser=${encodeURIComponent(mailbox ?? '')}#all/${encodeURIComponent(m.threadId ?? m.id)}`,
+            attachments: status === 'IGNORED' || status === 'NO_PO_ATTACHMENT' ? [] : attachments,
+        };
+    });
 }
 
 // ---------------------------------------------------------------- polling

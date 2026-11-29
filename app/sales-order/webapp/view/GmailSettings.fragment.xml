@@ -10,9 +10,18 @@
         resizable="true"
         draggable="true"
         busyIndicatorDelay="0"
+        afterClose=".onAfterClose"
         class="sapUiSizeCompact">
 
         <content>
+          <IconTabBar
+            id="gmailTabs"
+            selectedKey="settings"
+            expandable="false"
+            select=".onTabSelect"
+            class="sapUiResponsiveContentPadding">
+            <items>
+            <IconTabFilter key="settings" text="Settings" icon="sap-icon://action-settings">
             <VBox class="sapUiSmallMargin">
                 <MessageStrip
                     text="Emails with 'Purchase Order', 'PO', 'Sales Order' or 'SO' in the subject or body are read from Gmail. Each PDF, XLSX or CSV attachment is processed like a manual upload and appears in Processed POs or Exceptions. Gmail is accessed read-only: no email is sent, changed, moved or marked as read."
@@ -69,32 +78,86 @@
                         <ObjectStatus
                             text="{gmail>/view/attachmentsFailed}"
                             state="{= ${gmail>/view/attachmentsFailed} > 0 ? 'Error' : 'None' }"
-                            tooltip="Attachments that could not be downloaded or were rejected by file validation (see list below)"/>
+                            tooltip="Attachments that could not be downloaded or were rejected by file validation (details in the Inbox tab)"/>
                     </form:content>
                 </form:SimpleForm>
+            </VBox>
+            </IconTabFilter>
 
+            <!-- Inbox: latest e-mails read live from Gmail (read-only) with their intake result -->
+            <IconTabFilter key="inbox" text="Inbox" icon="sap-icon://inbox">
+                <OverflowToolbar style="Clear">
+                    <SegmentedButton
+                        id="gmailInboxCategory"
+                        selectedKey="{inbox>/category}"
+                        selectionChange=".onInboxFilter"
+                        items="{ path: 'inbox>/categories', templateShareable: false }">
+                        <items>
+                            <SegmentedButtonItem key="{inbox>key}" text="{inbox>label}"/>
+                        </items>
+                    </SegmentedButton>
+                    <ToolbarSpacer/>
+                    <SearchField
+                        id="gmailInboxSearch"
+                        width="16rem"
+                        placeholder="Sender, subject, file or PO"
+                        value="{inbox>/search}"
+                        liveChange=".onInboxFilter"
+                        search=".onInboxFilter"/>
+                </OverflowToolbar>
+                <MessageStrip
+                    text="{inbox>/infoText}"
+                    type="{inbox>/infoType}"
+                    showIcon="true"
+                    class="sapUiTinyMarginTopBottom"/>
                 <Table
-                    id="gmailProblemsTable"
-                    visible="{= ${gmail>/problems}.length > 0 }"
-                    headerText="Attachments Not Processed (latest 10)"
-                    items="{ path: 'gmail>/problems', templateShareable: false }"
-                    class="sapUiSmallMarginTop">
+                    id="gmailInboxTable"
+                    items="{ path: 'inbox>/rows', templateShareable: false }"
+                    noDataText="{inbox>/noDataText}"
+                    growing="true"
+                    growingThreshold="25"
+                    sticky="ColumnHeaders">
                     <columns>
-                        <Column width="11rem"><Text text="Attachment"/></Column>
-                        <Column width="6rem"><Text text="Status"/></Column>
-                        <Column><Text text="Reason"/></Column>
+                        <Column width="10rem"><Text text="Received"/></Column>
+                        <Column minScreenWidth="Tablet" demandPopin="true"><Text text="From / Subject"/></Column>
+                        <Column minScreenWidth="Tablet" demandPopin="true"><Text text="Attachments"/></Column>
+                        <Column width="15rem"><Text text="Result"/></Column>
                     </columns>
                     <items>
-                        <ColumnListItem>
+                        <ColumnListItem
+                            type="{= ${inbox>singleOrderId} ? 'Navigation' : 'Inactive' }"
+                            highlight="{= ${inbox>state} === 'None' ? 'None' : ${inbox>state} }"
+                            press=".onInboxRowPress">
                             <cells>
-                                <ObjectIdentifier title="{gmail>fileName}" text="{gmail>sender}"/>
-                                <ObjectStatus text="{gmail>status}" state="{= ${gmail>status} === 'FAILED' ? 'Warning' : 'Error' }"/>
-                                <Text text="{gmail>errorMessage}"/>
+                                <Text text="{inbox>receivedText}"/>
+                                <ObjectIdentifier title="{inbox>subject}" text="{inbox>sender}"/>
+                                <VBox>
+                                    <VBox items="{ path: 'inbox>attachments', templateShareable: false }">
+                                        <items>
+                                            <VBox class="sapUiTinyMarginBottom">
+                                                <Link
+                                                    text="{inbox>fileName}"
+                                                    enabled="{= !!${inbox>orderId} }"
+                                                    tooltip="Open the purchase order"
+                                                    press=".onInboxAttachmentPress"/>
+                                                <ObjectStatus text="{inbox>resultText}" state="{inbox>state}"/>
+                                            </VBox>
+                                        </items>
+                                    </VBox>
+                                    <Text text="{inbox>fileNames}" visible="{= !${inbox>hasAttachments} &amp;&amp; !!${inbox>fileNames} }"/>
+                                </VBox>
+                                <VBox>
+                                    <ObjectStatus text="{inbox>resultText}" state="{inbox>state}"/>
+                                    <Text text="{inbox>resultDetail}" visible="{= !!${inbox>resultDetail} }" maxLines="3"/>
+                                    <Link text="Open in Gmail" href="{inbox>gmailUrl}" target="_blank" visible="{= !!${inbox>gmailUrl} }"/>
+                                </VBox>
                             </cells>
                         </ColumnListItem>
                     </items>
                 </Table>
-            </VBox>
+            </IconTabFilter>
+            </items>
+          </IconTabBar>
         </content>
 
         <buttons>

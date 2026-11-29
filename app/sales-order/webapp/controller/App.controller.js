@@ -148,9 +148,10 @@ sap.ui.define([
                 onChanged: function () { this.loadRecords(); }.bind(this)
             });
 
-            // Gmail intake settings; new orders may arrive after "Check Gmail Now"
+            // Gmail intake settings + Inbox tab; new orders may arrive after "Check Gmail Now"
             this._gmail = new GmailManager(this.getView(), this._serviceUrl, {
-                onChanged: function () { this.loadRecords(); }.bind(this)
+                onChanged: function () { this.loadRecords(); }.bind(this),
+                openOrder: function (orderId) { this.openReview(orderId); }.bind(this)
             });
 
             // Adapt Filters / Table Settings (filter fields, columns, sorting), kept per browser
@@ -724,7 +725,6 @@ sap.ui.define([
         onOpenGmail: function () {
             this._gmail.open();
         },
-
         _announceStatus: function (prefix) {
             const data = this.getView().getModel("review").getData();
             const errors = data.issues.filter(function (i) { return i.severity === "ERROR"; }).length;

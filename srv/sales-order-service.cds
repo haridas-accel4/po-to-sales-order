@@ -179,6 +179,48 @@ service SalesOrderService {
     /** Remove the stored Gmail credentials (processing history is kept). */
     action disconnectGmail() returns GmailStatus;
 
+    type GmailInboxOrder {
+        ID               : UUID;
+        status           : String(20);
+        customerPoNumber : String(35);
+        customerId       : String(20);
+        salesOrderNumber : String(10);
+    }
+
+    type GmailInboxAttachment {
+        fileName     : String(255);
+        /** PROCESSED | REJECTED | FAILED, null = not processed yet */
+        status       : String(20);
+        errorMessage : String(1000);
+        attempts     : Integer;
+        inboundOrder : GmailInboxOrder;
+    }
+
+    type GmailInboxMail {
+        /** Gmail message ID */
+        ID           : String(64);
+        threadId     : String(64);
+        sender       : String(320);
+        subject      : String(500);
+        receivedAt   : Timestamp;
+        /** Intake status, or NOT_PROCESSED | BEFORE_CONNECT | NO_PO_ATTACHMENT */
+        status       : String(20);
+        ignoreReason : String(200);
+        lastError    : String(1000);
+        attempts     : Integer;
+        /** All attachment file names of the e-mail */
+        fileNames    : String(1000);
+        /** Opens the e-mail in Gmail */
+        gmailUrl     : String(500);
+        attachments  : many GmailInboxAttachment;
+    }
+
+    /**
+     * The latest e-mails of the Gmail INBOX, read live from Gmail (read-only), each with what
+     * the intake made of it. max: 1-100, default 50. Does not process anything.
+     */
+    function gmailInbox(max : Integer) returns many GmailInboxMail;
+
     // ---------------------------------------------------------------
     // SAP S/4HANA connection
     // ---------------------------------------------------------------
