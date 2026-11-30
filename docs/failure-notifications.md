@@ -2,11 +2,16 @@
 
 Nobody has to watch the app to learn what happened to a PO:
 
-- **Internal team** (default **haridas.shinde@accel4.com**): an exception e-mail whenever a PO
+- **Internal team** (`SO_FAILURE_EMAIL_TO`, required, no default): an exception e-mail whenever a PO
   needs attention, and, for e-mailed POs, a "sales order created" e-mail.
-- **Customer** (the sender of an e-mailed PO): a reply in their own e-mail thread, "we received
-  your PO and are reviewing it" when the PO needs attention, and an order confirmation with our
-  sales order number once it is created.
+- **Customer** (the sender of an e-mailed PO): a reply in their own e-mail thread when the PO did
+  not become a sales order ("Current status: Sales order not created", a customer-friendly reason
+  and the next step), and an order confirmation with our sales order number once it is created.
+  The reason depends on the failure: file could not be read, duplicate PO number, missing
+  information, details that could not be accepted (quantities, dates), order could not be
+  accepted (SAP rejection), temporary technical issue (SAP not reachable), or a check by our team
+  (e.g. customer or material not set up yet). SAP messages, codes and IDs are never included;
+  they are in the internal e-mail only. The internal type of this reply is still `UNDER_REVIEW`.
 
 An internal exception e-mail contains everything needed to investigate:
 
@@ -31,18 +36,25 @@ e-mail's `Message-ID`, so that customer e-mails can reply in the same thread.
 | `SAP_UNAVAILABLE`   | SAP not reachable / not authorized / timeout        | VALIDATED (resubmit) | exception (any channel, configurable) | "under review" |
 | `NEEDS_REVIEW`      | missing customer, mapping or data at intake         | NEEDS_REVIEW | exception (e-mailed POs)         | "under review" |
 | `DUPLICATE_PO`      | the customer PO already exists in the app           | FAILED       | exception (e-mailed POs)         | "under review" |
-| `EXTRACTION_FAILED` | the attachment could not be read                    | FAILED       | exception (e-mailed POs)         | – (the file may not be a PO) |
+| `EXTRACTION_FAILED` | the attachment could not be read                    | FAILED       | exception (e-mailed POs)         | "under review" |
 | `SO_CREATED`        | sales order created in SAP                          | CREATED      | "created" (e-mailed POs, `SO_CREATED_EMAIL_TO`) | order confirmation |
 
 - Intake events (`NEEDS_REVIEW`, `DUPLICATE_PO`, `EXTRACTION_FAILED`) are sent once, when the
-  e-mail is processed. Later edits and revalidations in the review dialog send nothing.
+  e-mail is processed, and again when a later correction or revalidation makes the PO newly fail.
 - Manually uploaded POs only get the SAP exception e-mails, as before: the uploader sees the
   result in the app straight away, and there is no customer address.
 - The customer gets **"under review" at most once per e-mail** (also when it holds several POs),
   and the **confirmation once per order**. Both reply in the customer's thread (`Re: <subject>`,
   `In-Reply-To`) and contain only the customer's own data and our sales order number: no prices
   (SAP pricing may differ from the PO), no SAP or validation messages, no internal IDs.
-- No customer e-mail goes to this application's own addresses (the polled mailbox or the sender).
+- No customer e-mail goes to this application's own addresses (the polled mailbox, the sending
+  address or the SMTP login), to other addresses of our own domain (public providers such as
+  gmail.com are never treated as our domain), or to no-reply / system mailboxes (noreply, no-reply,
+  donotreply, mailer-daemon, postmaster, bounce). The internal e-mail then says why the sender
+  was not contacted.
+- The same e-mails are sent when a PO fails later: when a correction in the Review screen (Save),
+  Revalidate, Resubmit, Reprocess or "Revalidate Open Orders" changes its status to Needs Review or
+  Failed. Repeating the same result sends nothing again.
 - Today every e-mailed PO first stops at NEEDS_REVIEW (the customer is assigned in the review),
   so a customer first gets "under review" and then the confirmation after the resubmit.
 - The "created" e-mail is sent per order. A daily summary instead is a planned production option.
@@ -75,7 +87,7 @@ Secrets go into `.env` only (template: `.env.example`, never committed).
 
 | Variable                    | Default                    | Meaning |
 |-----------------------------|----------------------------|---------|
-| `SO_FAILURE_EMAIL_TO`       | `haridas.shinde@accel4.com`  | recipient(s), comma-separated |
+| `SO_FAILURE_EMAIL_TO`       | – (required)               | recipient(s), comma-separated; without it no e-mail is sent and a warning is logged |
 | `SO_FAILURE_EMAIL_FROM`     | `SMTP_USER`                | sender, `Name <address>` allowed |
 | `SO_FAILURE_EMAIL_ENABLED`  | `true`                     | switch all e-mails off |
 | `SO_CREATED_EMAIL_TO`       | `SO_FAILURE_EMAIL_TO`      | recipient(s) of the internal "created" e-mail |

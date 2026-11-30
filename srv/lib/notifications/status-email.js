@@ -5,7 +5,7 @@ import { escapeHtml, formatUtc, gridTable, kvTable, oneLine, orDash, padRows } f
  * Content of the status e-mails that are not internal exceptions. Pure functions: no I/O.
  *
  *   composeCreatedEmail()       internal: "sales order created" for an e-mailed PO
- *   composeUnderReviewEmail()   customer: "we received your PO and are reviewing it"
+ *   composeUnderReviewEmail()   customer: "your PO did not become a sales order: why, status, next step"
  *   composeConfirmationEmail()  customer: "your PO was entered as sales order N"
  *
  * Customer e-mails reply in the thread of the customer's PO e-mail and contain only what the
@@ -87,16 +87,91 @@ const signOff = (signature) => ['', 'Kind regards,', signature];
 const htmlSignOff = (signature) => `<p>Kind regards,<br>${escapeHtml(signature)}</p>`;
 const htmlParagraphs = (lines) => lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('\n');
 
+/** Readable names of PO fields reported as missing (never internal codes). */
+const FIELD_NAMES = {
+    customerPoNumber: 'purchase order number',
+    poDate: 'purchase order date',
+    lineNumber: 'item (line) numbers',
+    customerMaterial: 'material numbers of the items',
+    quantity: 'item quantities',
+};
+const MISSING_CODES = ['REQUIRED_FIELD', 'NO_ITEMS'];
+const INVALID_DATA_CODES = ['INVALID_QUANTITY', 'INVALID_DELIVERY_DATE', 'INVALID_DATE', 'DUPLICATE_LINE', 'INVALID_PRICE_UNIT'];
+
 /**
- * @param {{order:object, email:object, signature:string}} input
+ * Customer-facing category of a failure: decides the wording only. Raw messages, codes and
+ * IDs never reach the customer; the internal e-mail keeps every technical detail.
+ * @param {string} failureType  notification event (EXTRACTION_FAILED, NEEDS_REVIEW, ...)
+ * @param {Array<{code:string, field?:string}>} issues  current ERROR issues of the order
  */
-export function composeUnderReviewEmail({ order, email, signature }) {
+export function customerFailureCategory(failureType, issues = []) {
+    const codes = issues.map((i) => i.code);
+    switch (failureType) {
+        case 'EXTRACTION_FAILED': return 'UNREADABLE_FILE';
+        case 'DUPLICATE_PO':
+        case 'SAP_DUPLICATE': return 'DUPLICATE';
+        case 'SAP_REJECTED': return 'NOT_ACCEPTED';
+        case 'SAP_UNAVAILABLE': return 'TEMPORARY_ISSUE';
+        case 'NEEDS_REVIEW':
+            if (codes.some((c) => MISSING_CODES.includes(c))) return 'MISSING_INFORMATION';
+            if (codes.some((c) => INVALID_DATA_CODES.includes(c))) return 'INVALID_INFORMATION';
+            return 'INTERNAL_REVIEW'; // e.g. customer or material not yet set up on our side
+        default: return 'INTERNAL_REVIEW';
+    }
+}
+
+/** Reason sentence and next step per category (no promise of a retry: none is scheduled). */
+function failureWording(category, { po, issues }) {
+    switch (category) {
+        case 'UNREADABLE_FILE': return {
+            reason: 'We were unable to create a sales order because the attached purchase order file could not be read successfully.',
+            next: 'Please check the attached file and resend your purchase order in a readable format (PDF, Excel or CSV). Once we receive the corrected file, we will process your request.',
+        };
+        case 'DUPLICATE': return {
+            reason: `We did not create a sales order because a purchase order with the number ${po ?? 'stated in your document'} has already been received from you.`,
+            next: 'If this is a new order, please resend it with a new purchase order number. If it is the same order, no further action is needed.',
+        };
+        case 'MISSING_INFORMATION': {
+            const missing = [...new Set(issues.flatMap((i) => (i.code === 'NO_ITEMS' ? ['order items'] : FIELD_NAMES[i.field] ? [FIELD_NAMES[i.field]] : [])))];
+            return {
+                reason: `We were unable to create a sales order because required information is missing from your purchase order${missing.length ? `: ${missing.join(', ')}` : ''}.`,
+                next: 'Please send a corrected purchase order that includes this information. Once we receive it, we will process your request.',
+            };
+        }
+        case 'INVALID_INFORMATION': return {
+            reason: 'We were unable to create a sales order because some details in your purchase order could not be accepted, for example a quantity or a delivery date.',
+            next: 'Please check the quantities and delivery dates in your purchase order and send a corrected version, or reply to this e-mail if you have any questions.',
+        };
+        case 'NOT_ACCEPTED': return {
+            reason: 'We were unable to create a sales order because the order could not be accepted with its current details.',
+            next: 'Our team is reviewing your order and will contact you if any changes are needed. You do not need to resend it at this point.',
+        };
+        case 'TEMPORARY_ISSUE': return {
+            reason: 'We were unable to create a sales order because of a temporary technical issue on our side.',
+            next: 'Our team has been informed and will take care of it. You do not need to resend your purchase order. You will receive a confirmation with our sales order number once the order has been entered.',
+        };
+        default: return {
+            reason: 'Your order needs to be checked by our team before a sales order can be created.',
+            next: 'Our team is reviewing your order and will contact you if anything is needed. You do not need to resend it at this point.',
+        };
+    }
+}
+
+/**
+ * Customer: the PO did not become a sales order (yet). Explains why in customer-friendly terms,
+ * states the status and the next step. Sent once per e-mail (dedup in notifications/index.js).
+ * @param {{order:object, email:object, signature:string, failureType?:string, issues?:object[]}} input
+ */
+export function composeUnderReviewEmail({ order, email, signature, failureType, issues = [] }) {
     const po = order.customerPoNumber;
-    const subject = replySubject(email, `Your purchase order${po ? ` ${po}` : ''}`);
-    const received = email?.receivedAt ? ` of ${formatUtc(email.receivedAt)}` : '';
+    const subject = replySubject(email, `Update on Your Purchase Order${po ? ` ${po}` : ''}`);
+    const received = email?.receivedAt ? ` (your e-mail of ${formatUtc(email.receivedAt)})` : '';
+    const { reason, next } = failureWording(customerFailureCategory(failureType, issues), { po, issues });
     const paragraphs = [
-        `Thank you for your purchase order${po ? ` ${po}` : ''}. We have received your e-mail${received} and are reviewing the order.`,
-        'You will receive a confirmation with our sales order number as soon as the order has been entered. No action is needed from you at this point.',
+        `Thank you for submitting your purchase order${po ? ` ${po}` : ''}${received}.`,
+        reason,
+        'Current status: Sales order not created.',
+        next,
     ];
     const text = ['Hello,', '', paragraphs.join('\n\n'), ...signOff(signature)].join('\n');
     const html = [

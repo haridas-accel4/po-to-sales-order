@@ -95,10 +95,12 @@ After creating an order the app stores the sales order number returned by SAP an
 - **Internal exceptions**: when SAP sales order creation fails (SAP rejects the order, the PO already
   exists in SAP, or SAP is not reachable), and for e-mailed POs also when the PO cannot be read, needs
   review or is a duplicate, an exception e-mail with the customer, PO number, status, error messages
-  and time is sent to `haridas.shinde@accel4.com` (configurable).
+  and time is sent to `SO_FAILURE_EMAIL_TO` (required, no default).
 - **E-mailed POs, created**: a "sales order created" e-mail internally, and an order confirmation
   with our sales order number to the customer, as a reply in their thread.
-- **E-mailed POs, needs attention**: the customer gets one "we received your PO and are reviewing it" reply.
+- **E-mailed POs, needs attention**: the customer gets one reply per e-mail saying that the sales order
+  was not created, why (in customer-friendly terms, never SAP messages) and what to do next, whether
+  the PO fails at intake, in SAP or after a correction in the Review screen.
 
 Sending uses its own SMTP settings, separate from the read-only Gmail intake, and never affects order processing.
 

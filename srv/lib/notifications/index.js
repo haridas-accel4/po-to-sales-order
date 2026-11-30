@@ -15,9 +15,11 @@ import { isTransientMailError, sendMail } from './smtp-client.js';
  *   SAP_REJECTED / SAP_DUPLICATE  exception e-mail (any channel)   "under review"
  *   SAP_UNAVAILABLE               exception e-mail (configurable)  "under review"
  *   NEEDS_REVIEW / DUPLICATE_PO   exception e-mail (e-mailed POs)  "under review"
- *   EXTRACTION_FAILED             exception e-mail (e-mailed POs)  - (the file may not be a PO)
+ *   EXTRACTION_FAILED             exception e-mail (e-mailed POs)  "under review"
  *   SO_CREATED                    "created" (e-mailed POs)         order confirmation
  *
+ * The same events are raised at intake, by postSalesOrder, and when a review correction,
+ * revalidation, resubmit or reprocess makes the order newly fail (pipeline.notifyNewFailure).
  * The customer gets "under review" at most once per e-mail, and the confirmation once per
  * order; both are replies in the thread of the customer's e-mail.
  *
@@ -95,9 +97,18 @@ export async function whenIdle() {
 /** Error text for logs / the notification row: never credentials (the SMTP client omits them). */
 const errorText = (e) => `${e?.message ?? e}`.slice(0, 1000);
 
+/** Automated / system mailboxes that must never get a reply (local part of the address). */
+const NO_REPLY = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply|mailer[-_.]?daemon|postmaster|bounces?)([-_.+].*)?$/i;
+
+const domainOf = (address) => String(address ?? '').split('@')[1]?.toLowerCase() ?? '';
+
+/** Public mail providers are never "our own domain", even if one of our accounts uses one. */
+const PUBLIC_DOMAINS = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'yahoo.com', 'icloud.com', 'aol.com', 'proton.me', 'protonmail.com']);
+
 /**
- * Customer address for an e-mailed PO: the sender, unless customer e-mails are off or the
- * sender is this application itself (the polled mailbox or the sending address).
+ * Customer address for an e-mailed PO: the sender, unless customer e-mails are off, the address
+ * is not valid, it is one of this application's own accounts (polled mailbox, sending address,
+ * SMTP login), it belongs to our own domain (not external) or it is a no-reply / system mailbox.
  * @returns {{address:string|null, reason:string|null}}
  */
 export function customerRecipient({ order, email }, config) {
@@ -105,8 +116,11 @@ export function customerRecipient({ order, email }, config) {
     if (!config.customerEmails) return { address: null, reason: 'customer e-mails are switched off' };
     const address = addressOf(email?.sender);
     if (!address) return { address: null, reason: 'no valid sender address' };
-    const own = [email?.mailbox, addressOf(config.from)].filter(Boolean).map((a) => a.toLowerCase());
+    const own = [email?.mailbox, addressOf(config.from), addressOf(config.smtp?.user)].filter(Boolean).map((a) => a.toLowerCase());
     if (own.includes(address.toLowerCase())) return { address: null, reason: 'the PO was sent from this application\'s own mailbox' };
+    const ownDomains = own.map(domainOf).filter((d) => d && !PUBLIC_DOMAINS.has(d));
+    if (ownDomains.includes(domainOf(address))) return { address: null, reason: `the sender is an internal address (${domainOf(address)})` };
+    if (NO_REPLY.test(address.split('@')[0])) return { address: null, reason: 'the sender is a no-reply address' };
     return { address, reason: null };
 }
 
@@ -120,7 +134,8 @@ export function planEmails(event, details, config) {
     const plans = [];
     const customer = customerRecipient(details, config).address;
 
-    if (customer && EXCEPTION_TYPES.includes(event.type) && event.type !== 'EXTRACTION_FAILED') {
+    // every failure of an e-mailed PO: one generic "under review" reply per e-mail (no internal details)
+    if (customer && EXCEPTION_TYPES.includes(event.type)) {
         plans.push({ type: 'UNDER_REVIEW', audience: 'CUSTOMER', recipients: [customer],
             dedupKey: dedupKeyOf({ orderId: email.ID, failureType: 'UNDER_REVIEW' }) });
     }
@@ -145,10 +160,7 @@ export function planEmails(event, details, config) {
 function customerNotice(event, details, config, plans, results) {
     if (details.order.source !== 'EMAIL') return null;
     const plan = plans.find((p) => p.audience === 'CUSTOMER');
-    if (!plan) {
-        if (event.type === 'EXTRACTION_FAILED') return 'Not contacted - the file may not be a purchase order';
-        return `Not contacted - ${customerRecipient(details, config).reason ?? 'not applicable'}`;
-    }
+    if (!plan) return `Not contacted - ${customerRecipient(details, config).reason ?? 'not applicable'}`;
     const what = plan.type === 'ORDER_CONFIRMED' ? 'Order confirmation' : '"Under review" e-mail';
     const to = plan.recipients.join(', ');
     switch (results[plan.type]) {
@@ -186,7 +198,7 @@ export async function deliverEvent(event) {
 
 function compose(plan, event, details, config, notice) {
     switch (plan.type) {
-        case 'UNDER_REVIEW': return composeUnderReviewEmail({ ...details, signature: config.customerSignature });
+        case 'UNDER_REVIEW': return composeUnderReviewEmail({ ...details, failureType: event.type, signature: config.customerSignature });
         case 'ORDER_CONFIRMED': return composeConfirmationEmail({ ...details, signature: config.customerSignature });
         case 'SO_CREATED': return composeCreatedEmail({ ...details, createdAt: event.at, customerNotice: notice });
         default: return composeFailureEmail({
@@ -233,18 +245,20 @@ async function deliverOne(plan, event, details, config, notice = null) {
 }
 
 async function loadDetails(orderId) {
-    const { InboundOrders, InboundItems, Customers, EmailAttachments, EmailMessages } = T();
+    const { InboundOrders, InboundItems, InboundIssues, Customers, EmailAttachments, EmailMessages } = T();
     const order = await SELECT.one.from(InboundOrders, orderId);
     if (!order) throw new Error(`Inbound order ${orderId} not found`);
     const customer = order.customerId ? await SELECT.one.from(Customers).where({ customerId: order.customerId }) : null;
     const items = await SELECT.from(InboundItems).where({ parent_ID: orderId }).orderBy('lineNumber');
+    // codes / fields of the current errors: only used to choose the customer's wording
+    const issues = await SELECT.from(InboundIssues).columns('code', 'field').where({ parent_ID: orderId, severity: 'ERROR' });
     const attachment = order.source === 'EMAIL'
         ? await SELECT.one.from(EmailAttachments).columns('message_ID').where({ inboundOrder_ID: orderId })
         : null;
     const email = attachment?.message_ID
         ? await SELECT.one.from(EmailMessages, attachment.message_ID).columns('ID', 'mailbox', 'sender', 'subject', 'receivedAt', 'rfcMessageId')
         : null;
-    return { order, customer: customer ?? null, items, email: email ?? null };
+    return { order, customer: customer ?? null, items, email: email ?? null, issues };
 }
 
 const isUniqueViolation = (e) => /unique constraint|UNIQUE_CONSTRAINT|ENTITY_ALREADY_EXISTS/i.test(`${e?.code ?? ''} ${e?.message ?? ''}`);
