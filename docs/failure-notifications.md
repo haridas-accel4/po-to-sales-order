@@ -37,6 +37,8 @@ e-mail's `Message-ID`, so that customer e-mails can reply in the same thread.
 | `NEEDS_REVIEW`      | missing customer, mapping or data at intake         | NEEDS_REVIEW | exception (e-mailed POs)         | "under review" |
 | `DUPLICATE_PO`      | the customer PO already exists in the app           | FAILED       | exception (e-mailed POs)         | "under review" |
 | `EXTRACTION_FAILED` | the attachment could not be read                    | FAILED       | exception (e-mailed POs)         | "under review" |
+| `ATTACHMENT_REJECTED` | Gmail attachment failed file validation (no inbound PO created) | – (attachment `REJECTED`) | e-mail details, file, reason | – |
+| `EMAIL_FAILED`      | Gmail e-mail could not be downloaded / processed after the maximum attempts | – (message `FAILED`) | e-mail details, failed files, use Retry | – |
 | `SO_CREATED`        | sales order created in SAP                          | CREATED      | "created" (e-mailed POs, `SO_CREATED_EMAIL_TO`) | order confirmation |
 
 - Intake events (`NEEDS_REVIEW`, `DUPLICATE_PO`, `EXTRACTION_FAILED`) are sent once, when the

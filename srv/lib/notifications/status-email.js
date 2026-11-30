@@ -1,4 +1,3 @@
-import { addressOf } from './config.js';
 import { escapeHtml, formatUtc, gridTable, kvTable, oneLine, orDash, padRows } from './failure-email.js';
 
 /**
@@ -225,6 +224,3 @@ export function composeConfirmationEmail({ order, items = [], email = null, sign
     ].join('\n');
     return { subject, text, html };
 }
-
-/** The bare sender address of an e-mailed PO, or null. */
-export const senderAddress = (email) => addressOf(email?.sender);

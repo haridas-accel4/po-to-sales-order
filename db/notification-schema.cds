@@ -35,6 +35,9 @@ type SalesOrderFailureType : String(20) enum {
     DUPLICATE_PO;      // e-mailed PO already exists in the app -> order FAILED
     // internal: information
     SO_CREATED;        // e-mailed PO: sales order created in SAP
+    // internal: Gmail intake problems without an inbound order
+    ATTACHMENT_REJECTED; // an attachment failed file validation; no inbound order created
+    EMAIL_FAILED;        // a message could not be read / downloaded after the maximum attempts
     // customer (sender of the e-mailed PO)
     UNDER_REVIEW;      // the PO was received and is being reviewed
     ORDER_CONFIRMED;   // the sales order was created

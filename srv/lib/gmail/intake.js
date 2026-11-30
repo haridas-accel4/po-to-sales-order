@@ -2,6 +2,7 @@ import cds from '@sap/cds';
 import { getConfig } from '../config.js';
 import { FileValidationError } from '../errors.js';
 import { ingestDocument } from '../pipeline.js';
+import { notifyIntakeProblem } from '../notifications/index.js';
 import { classifyMessage, compileKeywords, decodeBase64Url, parseMessage, safeFileName } from './email-filter.js';
 import { isAuthError, safeErrorMessage, withRetry } from './retry.js';
 
@@ -81,10 +82,12 @@ const findMessage = (mailbox, gmailMessageId) =>
  * are skipped, failed attachments are retried until maxAttempts.
  * @returns {Promise<{outcome:'known'|'ignored'|'completed'|'retry'|'failed', processed:number, rejected:number, failed:number, error?:string}>}
  */
-export async function processMessage({ client, mailbox, gmailMessageId, config }) {
+export async function processMessage({ client, mailbox, gmailMessageId, config, force = false }) {
     const result = { outcome: 'known', processed: 0, rejected: 0, failed: 0 };
     const existing = await findMessage(mailbox, gmailMessageId);
-    if (existing && !OPEN_MESSAGE.includes(existing.status)) return result;
+    // "Process anyway" (force): an IGNORED message is processed without the keyword check
+    const reopen = force && existing?.status === 'IGNORED';
+    if (existing && !OPEN_MESSAGE.includes(existing.status) && !reopen) return result;
     const attempts = (existing?.attempts ?? 0) + 1;
     const retry = { ...config.retry };
 
@@ -97,6 +100,10 @@ export async function processMessage({ client, mailbox, gmailMessageId, config }
         const status = attempts >= config.maxAttempts ? 'FAILED' : 'RETRY';
         await cds.tx(() => saveMessage(existing, { mailbox, gmailMessageId, status, attempts, lastError: error }));
         LOG.warn(`Gmail message ${gmailMessageId} could not be read (attempt ${attempts}): ${error}`);
+        if (status === 'FAILED') {
+            notifyIntakeProblem({ type: 'EMAIL_FAILED', mailbox, gmailMessageId, reason: error,
+                email: { sender: existing?.sender, subject: existing?.subject, receivedAt: existing?.receivedAt } });
+        }
         return { ...result, outcome: status === 'FAILED' ? 'failed' : 'retry', error };
     }
 
@@ -104,6 +111,11 @@ export async function processMessage({ client, mailbox, gmailMessageId, config }
         mailbox, gmailMessageId, threadId: parsed.threadId, rfcMessageId: parsed.rfcMessageId, sender: parsed.sender, subject: parsed.subject, receivedAt: parsed.receivedAt,
     };
     const decision = classifyMessage(parsed, { keywords: config.compiledKeywords, extensions: config.attachmentExtensions });
+    if (reopen && decision.supported.length) {
+        decision.process = true; // only the keyword check is skipped; unsupported attachments stay ignored
+        decision.keyword = decision.keyword ?? 'processed manually';
+        LOG.info(`Gmail ${gmailMessageId}: processed anyway on request (${decision.supported.length} supported attachment(s))`);
+    }
     if (!decision.process) {
         await cds.tx(() => saveMessage(existing, {
             ...header, status: 'IGNORED', matchedKeyword: decision.keyword, ignoreReason: decision.reason,
@@ -161,8 +173,12 @@ export async function processMessage({ client, mailbox, gmailMessageId, config }
                 ...base, status: rejected ? 'REJECTED' : 'FAILED', errorCode: e.code && typeof e.code === 'string' ? e.code.slice(0, 40) : null,
                 errorMessage: message.slice(0, 1000), inboundOrder_ID: null,
             }));
-            if (rejected) result.rejected++;
-            else {
+            if (rejected) {
+                result.rejected++;
+                // no inbound order is created for an invalid file: tell Sales Ops, so the PO is not lost
+                notifyIntakeProblem({ type: 'ATTACHMENT_REJECTED', mailbox, gmailMessageId, partId: att.partId, reason: message,
+                    email: header, attachments: [{ fileName, reason: message }] });
+            } else {
                 result.failed++;
                 lastError = `${fileName}: ${message}`;
             }
@@ -176,6 +192,13 @@ export async function processMessage({ client, mailbox, gmailMessageId, config }
     const complete = decision.supported.every((a) => doneParts.has(a.partId));
     const status = complete ? 'COMPLETED' : (attempts >= config.maxAttempts ? 'FAILED' : 'RETRY');
     await cds.tx(() => saveMessage({ ID: messageId }, { status, lastError: complete ? null : lastError?.slice(0, 1000) }));
+    if (status === 'FAILED') {
+        // gave up after the maximum attempts: the message stays in Gmail and can be retried from the app
+        const failed = await cds.tx(() => SELECT.from(T().EmailAttachments).columns('fileName', 'errorMessage')
+            .where({ mailbox, gmailMessageId, status: 'FAILED' }));
+        notifyIntakeProblem({ type: 'EMAIL_FAILED', mailbox, gmailMessageId, reason: lastError ?? 'Unknown error', email: header,
+            attachments: failed.map((a) => ({ fileName: a.fileName, reason: a.errorMessage })) });
+    }
     return { ...result, outcome: complete ? 'completed' : status.toLowerCase(), error: lastError ?? undefined };
 }
 

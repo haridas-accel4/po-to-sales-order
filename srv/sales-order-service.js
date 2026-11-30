@@ -168,6 +168,18 @@ export default class SalesOrderService extends cds.ApplicationService {
             }
         });
 
+        // manual recovery of single e-mails; like checkGmailNow they run outside of this request's transaction
+        for (const [action, run] of [['retryGmailMessage', gmail.retryMessage], ['processGmailMessage', gmail.processIgnoredMessage]]) {
+            this.on(action, async (req) => {
+                try {
+                    return await run(req.data.gmailMessageId);
+                } catch (e) {
+                    if (!(e instanceof gmail.GmailNotConnectedError) && !e.status) throw e;
+                    return req.reject({ status: e.status ?? 409, code: e.code ?? 'GMAIL_NOT_CONNECTED', message: e.message });
+                }
+            });
+        }
+
         this.on('disconnectGmail', async () => {
             await gmail.disconnect();
             return gmail.getStatus();

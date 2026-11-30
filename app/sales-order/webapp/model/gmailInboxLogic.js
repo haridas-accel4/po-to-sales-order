@@ -123,6 +123,9 @@ sap.ui.define([], function () {
             state: result.state,
             category: result.category,
             fileNames: msg.fileNames || "",
+            // manual recovery: retry an e-mail the intake gave up on / process an ignored one without keyword
+            canRetry: msg.status === "FAILED",
+            canProcessAnyway: msg.status === "IGNORED" && msg.supportedAttachments > 0,
             gmailUrl: msg.gmailUrl || "",
             attachments: attachments,
             hasAttachments: attachments.length > 0,

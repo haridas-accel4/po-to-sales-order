@@ -2,7 +2,7 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import cds from '@sap/cds';
 import { getNotificationConfig, configProblems, addressOf, allowSendingInTests } from '../../srv/lib/notifications/config.js';
-import { composeFailureEmail, formatUtc } from '../../srv/lib/notifications/failure-email.js';
+import { composeFailureEmail, composeIntakeProblemEmail, formatUtc } from '../../srv/lib/notifications/failure-email.js';
 import { composeUnderReviewEmail, customerFailureCategory } from '../../srv/lib/notifications/status-email.js';
 import { buildMessage, encodeHeader } from '../../srv/lib/notifications/mime.js';
 import { sendMail, isTransientMailError, dotStuff, SmtpError } from '../../srv/lib/notifications/smtp-client.js';
@@ -396,5 +396,34 @@ describe('customer e-mail when a PO did not become a sales order', () => {
         const mail = compose('DUPLICATE_PO', [], 'PO-<b>1</b>');
         assert.ok(mail.html.includes('PO-&lt;b&gt;1&lt;/b&gt;'));
         assert.ok(!mail.html.includes('<b>1</b>'));
+    });
+});
+
+describe('internal e-mail about Gmail intake problems', () => {
+    const email = { sender: 'Buyer <buyer@customer.example>', subject: 'Purchase Order 4711', receivedAt: '2026-11-30T10:00:00Z', mailbox: 'dev.sales@accel4.com' };
+
+    test('rejected attachment: names the file, the reason, the e-mail and the next step', () => {
+        const mail = composeIntakeProblemEmail({ type: 'ATTACHMENT_REJECTED', email, reason: 'The file content is not a valid PDF.',
+            attachments: [{ fileName: 'po.pdf', reason: 'The file content is not a valid PDF.' }], at: '2026-11-30T10:01:00Z', gmailMessageId: 'abc123' });
+        assert.equal(mail.subject, '[PO2SO] E-mail attachment rejected: po.pdf - buyer@customer.example');
+        for (const expected of ['REJECTED - no purchase order created from this attachment', 'The file content is not a valid PDF.',
+            'Buyer <buyer@customer.example>', 'Purchase Order 4711', 'dev.sales@accel4.com', 'abc123', 'po.pdf', 'Next step:']) {
+            assert.ok(mail.text.includes(expected), `text contains ${expected}`);
+        }
+    });
+
+    test('failed e-mail: subject from the e-mail, tells to use Retry', () => {
+        const mail = composeIntakeProblemEmail({ type: 'EMAIL_FAILED', email, reason: 'po.csv: HTTP 503: unavailable',
+            attachments: [{ fileName: 'po.csv', reason: 'HTTP 503: unavailable' }], at: '2026-11-30T10:01:00Z', gmailMessageId: 'abc123' });
+        assert.equal(mail.subject, '[PO2SO] E-mail could not be processed: Purchase Order 4711 - buyer@customer.example');
+        assert.ok(mail.text.includes('FAILED - no purchase order created; the e-mail is still in Gmail'));
+        assert.match(mail.text, /click Retry/);
+    });
+
+    test('sender, subject and file names are HTML-escaped; unknown sender is handled', () => {
+        const mail = composeIntakeProblemEmail({ type: 'ATTACHMENT_REJECTED', email: { subject: '<script>x</script>' }, reason: '<b>bad</b>',
+            attachments: [{ fileName: '<img src=x>.pdf', reason: 'r' }], at: '2026-11-30T10:01:00Z', gmailMessageId: 'id' });
+        assert.ok(!mail.html.includes('<script>') && !mail.html.includes('<img src=x>') && !mail.html.includes('<b>bad</b>'));
+        assert.match(mail.subject, /- unknown sender$/);
     });
 });

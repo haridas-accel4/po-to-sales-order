@@ -179,6 +179,18 @@ service SalesOrderService {
     /** Remove the stored Gmail credentials (processing history is kept). */
     action disconnectGmail() returns GmailStatus;
 
+    /**
+     * Retry an e-mail the intake gave up on (status FAILED, e.g. attachment download failed after the
+     * maximum attempts). Attachments already processed or rejected are not processed again.
+     */
+    action retryGmailMessage(gmailMessageId : String(64) not null) returns GmailSyncResult;
+
+    /**
+     * "Process anyway": process an e-mail that was ignored because it has no purchase-order keyword
+     * but has a PDF / XLSX / CSV attachment. Only the keyword check is skipped.
+     */
+    action processGmailMessage(gmailMessageId : String(64) not null) returns GmailSyncResult;
+
     type GmailInboxOrder {
         ID               : UUID;
         status           : String(20);
@@ -210,6 +222,8 @@ service SalesOrderService {
         attempts     : Integer;
         /** All attachment file names of the e-mail */
         fileNames    : String(1000);
+        /** PDF / XLSX / CSV attachments ("Process anyway" needs at least one) */
+        supportedAttachments : Integer;
         /** Opens the e-mail in Gmail */
         gmailUrl     : String(500);
         attachments  : many GmailInboxAttachment;
