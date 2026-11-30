@@ -104,3 +104,17 @@ describe('gmailInboxLogic (UI)', () => {
         assert.deepEqual(logic.countByCategory(rows), { ALL: 3, CREATED: 1, ATTENTION: 1, IN_PROGRESS: 0, IGNORED: 1 });
     });
 });
+
+describe('gmailInboxLogic: manual recovery actions', () => {
+    const fmt = (iso) => iso;
+    test('Retry only for failed e-mails; Process Anyway only for ignored e-mails with a supported attachment', () => {
+        assert.deepEqual([logic.toRow({ ID: '1', status: 'FAILED' }, fmt).canRetry, logic.toRow({ ID: '1', status: 'FAILED' }, fmt).canProcessAnyway], [true, false]);
+        const ignoredWithPo = logic.toRow({ ID: '2', status: 'IGNORED', supportedAttachments: 1 }, fmt);
+        assert.deepEqual([ignoredWithPo.canProcessAnyway, ignoredWithPo.canRetry], [true, false]);
+        assert.equal(logic.toRow({ ID: '3', status: 'IGNORED', supportedAttachments: 0 }, fmt).canProcessAnyway, false);
+        for (const status of ['COMPLETED', 'RETRY', 'PROCESSING', 'NOT_PROCESSED', 'BEFORE_CONNECT', 'NO_PO_ATTACHMENT']) {
+            const row = logic.toRow({ ID: '4', status, supportedAttachments: 1 }, fmt);
+            assert.deepEqual([row.canRetry, row.canProcessAnyway], [false, false], status);
+        }
+    });
+});

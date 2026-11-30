@@ -151,9 +151,17 @@ tables are not changed.
 - **Failures:**
   - Temporary Gmail errors (network, HTTP 429/5xx) are retried with backoff.
   - An attachment that still fails is marked `FAILED` and retried with the message on later polls,
-    up to 5 attempts, while the other attachments are processed normally.
-  - A file rejected by validation (wrong content, too large) is marked `REJECTED` and not retried.
-  - The Gmail dialog shows these attachments and the number of failed attachments.
+    up to 5 attempts, while the other attachments are processed normally. After the last attempt the
+    message is `FAILED`: Sales Ops gets one "E-mail could not be processed" e-mail, and **Gmail >
+    Inbox > Retry** processes it again (already processed attachments are skipped, so no second PO).
+  - A file rejected by validation (wrong content, too large) is marked `REJECTED` and not retried;
+    no inbound PO is created. Sales Ops gets one "E-mail attachment rejected" e-mail with the sender,
+    subject, file name and reason. The Inbox tab shows it as *Rejected* with the reason.
+  - An e-mail without a purchase-order keyword stays `IGNORED` (the rules are unchanged) and is listed
+    under **Gmail > Inbox > Ignored** with the reason. If it has a PDF / XLSX / CSV attachment and is
+    a genuine PO, **Process Anyway** processes it once through the normal intake; only the keyword
+    check is skipped.
+  - The Gmail dialog shows the number of failed attachments.
 - **Backfill:** to import older mail once, call the action with the number of days (1-90):
   ```http
   POST /odata/v4/sales-order/checkGmailNow
@@ -205,6 +213,8 @@ remove the app's access at <https://myaccount.google.com/permissions>.
 | `GET /odata/v4/sales-order/gmailStatus()` | Connection, polling and processing figures (no secrets). |
 | `POST /odata/v4/sales-order/checkGmailNow` | Poll now; optional `backfillDays` (1-90). 409 `GMAIL_NOT_CONNECTED` / `GMAIL_RECONNECT_REQUIRED`. |
 | `POST /odata/v4/sales-order/disconnectGmail` | Remove the stored credentials. |
+| `POST /odata/v4/sales-order/retryGmailMessage` | `{ "gmailMessageId": "..." }`: process a `FAILED` e-mail again. 409 `EMAIL_NOT_FAILED`, 404 `EMAIL_NOT_FOUND`. |
+| `POST /odata/v4/sales-order/processGmailMessage` | `{ "gmailMessageId": "..." }`: "Process anyway" for an `IGNORED` e-mail with a supported attachment. 409 `EMAIL_NOT_IGNORED` / `NO_SUPPORTED_ATTACHMENT`, 404 `EMAIL_NOT_FOUND`. |
 | `GET /odata/v4/sales-order/EmailMessages`, `EmailAttachments` | Read-only processing history. |
 | `InboundOrders?$expand=emailAttachment($expand=message)` | Gmail origin of an order (sender, subject, attachment). |
 
@@ -217,4 +227,4 @@ remove the app's access at <https://myaccount.google.com/permissions>.
 | Google: `access_denied` / "app not verified" blocked | Add your address as a *Test user* on the consent screen. |
 | "did not return a refresh token" | Remove the app at myaccount.google.com/permissions and connect again. |
 | *Reconnect required* | Refresh token expired (7 days in Testing) or revoked; click **Reconnect**. |
-| Email not imported | Check the keyword (subject/body), the attachment type, and that it arrived after the connection time. Look at `EmailMessages` (`IGNORED` with `ignoreReason`). |
+| Email not imported | Check the keyword (subject/body), the attachment type, and that it arrived after the connection time. **Gmail > Inbox** shows the result per e-mail; use **Process Anyway** for a genuine PO without keyword, **Retry** for a failed one. |

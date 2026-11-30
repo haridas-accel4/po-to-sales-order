@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import cds from '@sap/cds';
 import { addressOf, configProblems, getNotificationConfig } from './config.js';
-import { composeFailureEmail } from './failure-email.js';
+import { composeFailureEmail, composeIntakeProblemEmail } from './failure-email.js';
 import { composeConfirmationEmail, composeCreatedEmail, composeUnderReviewEmail } from './status-email.js';
 import { buildMessage } from './mime.js';
 import { isTransientMailError, sendMail } from './smtp-client.js';
@@ -77,9 +77,48 @@ export function notifyOrderEvent({ orderId, type, messages = [], httpStatus = nu
     }
 }
 
-/** Failed sales order creation (kept for callers of the first version). */
-export function notifySalesOrderFailure({ orderId, failureType, messages = [], httpStatus = null }) {
-    notifyOrderEvent({ orderId, type: failureType, messages, httpStatus });
+/**
+ * Gmail intake problems that leave no inbound order behind, e-mailed to the internal team only:
+ *   ATTACHMENT_REJECTED  an attachment failed file validation (not a valid PDF/XLSX/CSV, too large ...)
+ *   EMAIL_FAILED         a message could not be read / downloaded after the maximum attempts
+ * One e-mail per attachment (rejection) or per message (failure): retries do not e-mail again.
+ * Returns immediately and never throws.
+ *
+ * @param {{type:'ATTACHMENT_REJECTED'|'EMAIL_FAILED', mailbox:string, gmailMessageId:string, partId?:string, reason:string,
+ *          email?:{sender?:string, subject?:string, receivedAt?:string}, attachments?:Array<{fileName:string, reason:string}>}} problem
+ */
+export function notifyIntakeProblem({ type, mailbox, gmailMessageId, partId = null, reason, email = {}, attachments = [] }) {
+    const label = `Gmail message ${gmailMessageId}`;
+    try {
+        const config = getNotificationConfig();
+        if (!config.enabled) return;
+        if (!INTAKE_PROBLEMS.includes(type)) throw new Error(`Unknown intake problem ${type}`);
+        const event = {
+            orderId: label, type, messages: [reason].filter(Boolean), httpStatus: null, at: new Date().toISOString(),
+            intake: { mailbox, gmailMessageId, partId, email: { ...email, mailbox }, attachments },
+        };
+        const start = () => track(runDetached(() => deliverIntakeProblem(event)), label);
+        const ctx = cds.context;
+        if (ctx?.tx) ctx.on('succeeded', start);
+        else start();
+    } catch (e) {
+        LOG.error(`${label}: notification could not be scheduled:`, e);
+    }
+}
+
+const INTAKE_PROBLEMS = ['ATTACHMENT_REJECTED', 'EMAIL_FAILED'];
+
+async function deliverIntakeProblem(event) {
+    const config = getNotificationConfig();
+    const problems = configProblems(config);
+    if (problems.length) {
+        LOG.warn(`${event.orderId}: ${event.type} e-mail not sent - e-mail sending is not configured (${problems.join('; ')}).`);
+        return 'not_configured';
+    }
+    const { mailbox, gmailMessageId, partId } = event.intake;
+    const plan = { type: event.type, audience: 'INTERNAL', recipients: config.recipients,
+        dedupKey: dedupKeyOf({ orderId: [mailbox, gmailMessageId, partId ?? ''].join('|'), failureType: event.type }) };
+    return deliverOne(plan, event, { order: null, customer: null, email: event.intake.email, attachments: event.intake.attachments }, config);
 }
 
 function track(promise, orderId) {
@@ -201,6 +240,9 @@ function compose(plan, event, details, config, notice) {
         case 'UNDER_REVIEW': return composeUnderReviewEmail({ ...details, failureType: event.type, signature: config.customerSignature });
         case 'ORDER_CONFIRMED': return composeConfirmationEmail({ ...details, signature: config.customerSignature });
         case 'SO_CREATED': return composeCreatedEmail({ ...details, createdAt: event.at, customerNotice: notice });
+        case 'ATTACHMENT_REJECTED':
+        case 'EMAIL_FAILED': return composeIntakeProblemEmail({ type: plan.type, email: details.email, attachments: details.attachments,
+            reason: event.messages[0], at: event.at, gmailMessageId: event.intake.gmailMessageId });
         default: return composeFailureEmail({
             ...details, customerNotice: notice,
             failure: { failureType: plan.type, messages: event.messages, httpStatus: event.httpStatus, failedAt: event.at },
@@ -274,9 +316,9 @@ async function claimNotification(plan, event, { order, customer }) {
     const data = {
         failureType: plan.type,
         audience: plan.audience,
-        customerPoNumber: order.customerPoNumber,
+        customerPoNumber: order?.customerPoNumber ?? null,
         customerName: customer?.customerName ?? null,
-        soldToParty: order.soldToParty ?? customer?.soldToParty ?? null,
+        soldToParty: order?.soldToParty ?? customer?.soldToParty ?? null,
         failureMessage: event.messages.join('\n').slice(0, 1000) || null,
         failedAt: event.at,
         recipients: plan.recipients.join(', ').slice(0, 1000),
@@ -284,7 +326,7 @@ async function claimNotification(plan, event, { order, customer }) {
     };
     const ID = cds.utils.uuid();
     try {
-        await cds.tx(() => INSERT.into(FailureNotifications).entries({ ID, dedupKey: plan.dedupKey, inboundOrder_ID: order.ID, attempts: 0, ...data }));
+        await cds.tx(() => INSERT.into(FailureNotifications).entries({ ID, dedupKey: plan.dedupKey, inboundOrder_ID: order?.ID ?? null, attempts: 0, ...data }));
         return { ID, attempts: 0 };
     } catch (e) {
         if (!isUniqueViolation(e)) throw e;

@@ -3,10 +3,10 @@ import cds from '@sap/cds';
 import { getGmailConfig, isConfigured } from './config.js';
 import { createGmailClient } from './gmail-client.js';
 import { authorizedClient, exchangeCode, revokeToken } from './oauth.js';
-import { GmailAuthError, readSyncState, syncMailbox, writeSyncState } from './intake.js';
+import { GmailAuthError, processMessage, readSyncState, syncMailbox, writeSyncState } from './intake.js';
 import { clearCredentials, loadCredentials, saveCredentials } from './token-store.js';
 import { isAuthError, safeErrorMessage, withRetry } from './retry.js';
-import { parseMessage, selectAttachments } from './email-filter.js';
+import { compileKeywords, parseMessage, selectAttachments } from './email-filter.js';
 
 /**
  * Gmail integration facade used by the service, the OAuth routes and server.js:
@@ -147,7 +147,7 @@ export async function listInbox({ max = INBOX_DEFAULT } = {}, config = getGmailC
     const { EmailMessages } = cds.entities('po2so');
     const known = messages.length ? await SELECT.from(EmailMessages)
         .columns((m) => {
-            m.gmailMessageId, m.status, m.ignoreReason, m.lastError, m.attempts;
+            m.gmailMessageId, m.status, m.ignoreReason, m.lastError, m.attempts, m.supportedAttachments;
             m.attachments((a) => {
                 a.partId, a.fileName, a.status, a.errorMessage, a.attempts;
                 a.inboundOrder((o) => { o.ID, o.status, o.customerPoNumber, o.customerId, o.salesOrderNumber; });
@@ -178,6 +178,7 @@ export async function listInbox({ max = INBOX_DEFAULT } = {}, config = getGmailC
             receivedAt: m.receivedAt,
             status,
             ignoreReason: k?.ignoreReason ?? null,
+            supportedAttachments: k ? (k.supportedAttachments ?? 0) : supported.length,
             lastError: k?.lastError ?? null,
             attempts: k?.attempts ?? 0,
             fileNames: m.attachments.filter((a) => a.fileName && !a.inline).map((a) => a.fileName).join(', ').slice(0, 1000),
@@ -269,6 +270,84 @@ export function startPolling() {
     }
     LOG.info(`Gmail polling every ${config.pollIntervalMinutes} minute(s).`);
     scheduleNext();
+}
+
+// ---------------------------------------------------------------- manual recovery
+
+/** Thrown for a manual action that does not apply to the e-mail's current state. */
+function actionError(status, code, message) {
+    return Object.assign(new Error(message), { status, code });
+}
+
+/**
+ * Run `work(client, mailbox, config)` for one e-mail in the background context, never at the same
+ * time as a poll (it waits for a running poll, and a poll started meanwhile waits for it).
+ */
+async function runExclusive(work, config) {
+    if (running) await running.catch(() => {});
+    const creds = loadCredentials(config);
+    if (!creds) throw new GmailNotConnectedError();
+    running = runDetached(async () => {
+        try {
+            const client = apiClient(creds, config);
+            const mailbox = creds.emailAddress ?? (await cds.tx(() => readSyncState())).emailAddress;
+            return await work(client, mailbox);
+        } catch (e) {
+            if (e instanceof GmailAuthError) throw Object.assign(e, { status: 409, code: 'GMAIL_RECONNECT_REQUIRED' });
+            throw e;
+        }
+    }).finally(() => { running = null; });
+    return running;
+}
+
+/** Look up a recorded e-mail of the connected mailbox; checks run outside of any request transaction. */
+const recordedMessage = (gmailMessageId, config) => runDetached(() => cds.tx(async () => {
+    const mailbox = loadCredentials(config)?.emailAddress ?? (await readSyncState()).emailAddress;
+    const { EmailMessages } = cds.entities('po2so');
+    return SELECT.one.from(EmailMessages).columns('ID', 'status', 'supportedAttachments', 'ignoreReason').where({ mailbox, gmailMessageId });
+}));
+
+const syncResult = (r) => ({
+    startedAt: new Date().toISOString(), messagesChecked: 1,
+    messagesIgnored: r.outcome === 'ignored' ? 1 : 0, messagesCompleted: r.outcome === 'completed' ? 1 : 0,
+    messagesRetry: r.outcome === 'retry' ? 1 : 0, messagesFailed: r.outcome === 'failed' ? 1 : 0,
+    attachmentsProcessed: r.processed, attachmentsRejected: r.rejected, attachmentsFailed: r.failed,
+    complete: true, joined: false, errors: r.error ? [r.error] : [],
+});
+
+/**
+ * Retry an e-mail the intake gave up on (FAILED after the maximum attempts): it gets a fresh
+ * attempt count and is processed again right away. Attachments already processed or rejected are
+ * skipped (unique per mailbox + message + part), so no inbound order is created twice.
+ */
+export async function retryMessage(gmailMessageId, config = getGmailConfig()) {
+    if (!isConnected(config)) throw new GmailNotConnectedError();
+    const msg = await recordedMessage(gmailMessageId, config);
+    if (!msg) throw actionError(404, 'EMAIL_NOT_FOUND', 'This e-mail has not been handled by the intake yet; use Check Gmail Now.');
+    if (msg.status !== 'FAILED') throw actionError(409, 'EMAIL_NOT_FAILED', `This e-mail has status ${msg.status}; only failed e-mails can be retried.`);
+    return runExclusive(async (client, mailbox) => {
+        await cds.tx(() => UPDATE(cds.entities('po2so').EmailMessages, msg.ID).with({ status: 'RETRY', attempts: 0, lastError: null }));
+        LOG.info(`Gmail message ${gmailMessageId}: retry requested`);
+        return syncResult(await processMessage({ client, mailbox, gmailMessageId, config: { ...config, compiledKeywords: compileKeywords(config.keywords) } }));
+    }, config);
+}
+
+/**
+ * "Process anyway": process an e-mail that was IGNORED only because it has no purchase-order
+ * keyword, but has supported attachments (PDF / XLSX / CSV). Only the keyword check is skipped;
+ * the attachments go through the normal intake (validation, extraction, notifications).
+ */
+export async function processIgnoredMessage(gmailMessageId, config = getGmailConfig()) {
+    if (!isConnected(config)) throw new GmailNotConnectedError();
+    const msg = await recordedMessage(gmailMessageId, config);
+    if (!msg) throw actionError(404, 'EMAIL_NOT_FOUND', 'This e-mail has not been checked by the intake yet; use Check Gmail Now.');
+    if (msg.status !== 'IGNORED') throw actionError(409, 'EMAIL_NOT_IGNORED', `This e-mail has status ${msg.status}; only ignored e-mails can be processed anyway.`);
+    if (!(msg.supportedAttachments > 0)) {
+        throw actionError(409, 'NO_SUPPORTED_ATTACHMENT', 'This e-mail has no PDF, XLSX or CSV attachment; there is nothing to process.');
+    }
+    return runExclusive(async (client, mailbox) => syncResult(await processMessage({
+        client, mailbox, gmailMessageId, force: true, config: { ...config, compiledKeywords: compileKeywords(config.keywords) },
+    })), config);
 }
 
 export function stopPolling() {

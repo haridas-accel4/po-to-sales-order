@@ -22,7 +22,7 @@ sap.ui.define([
     async function request(url, options) {
         const response = await fetch(url, Object.assign({ headers: { "Content-Type": "application/json", Accept: "application/json" } }, options));
         const text = await response.text();
-        let body = null;
+        let body;
         try {
             body = text ? JSON.parse(text) : null;
         } catch {
@@ -267,6 +267,45 @@ sap.ui.define([
             if (attachment.orderId && this._hooks.openOrder) {
                 this._hooks.openOrder(attachment.orderId);
             }
+        },
+
+        /** Retry / Process Anyway on one e-mail of the Inbox tab, then show the result and reload. */
+        _runInboxAction: async function (action, row, title) {
+            this._dialog.setBusy(true);
+            try {
+                const result = await request(this._serviceUrl + action, { method: "POST", body: JSON.stringify({ gmailMessageId: row.ID }) });
+                if (!result.ok) {
+                    MessageBox.error(errorMessage(result), { title: title + " failed" });
+                } else {
+                    MessageBox.success(gmailLogic.syncSummary(result.body), { title: title });
+                    if (this._hooks.onChanged) {
+                        this._hooks.onChanged();
+                    }
+                }
+            } finally {
+                this._dialog.setBusy(false);
+            }
+            await this.load();
+            await this.loadInbox(true);
+        },
+
+        onInboxRetry: function (event) {
+            return this._runInboxAction("retryGmailMessage", event.getSource().getBindingContext("inbox").getObject(), "Retry");
+        },
+
+        onInboxProcessAnyway: function (event) {
+            const row = event.getSource().getBindingContext("inbox").getObject();
+            MessageBox.confirm("Process the attachments of \"" + row.subject + "\" from " + row.sender + " as purchase orders? " +
+                "This e-mail was ignored because it has no purchase-order keyword.", {
+                title: "Process Anyway",
+                actions: [MessageBox.Action.OK, MessageBox.Action.CANCEL],
+                emphasizedAction: MessageBox.Action.OK,
+                onClose: function (action) {
+                    if (action === MessageBox.Action.OK) {
+                        this._runInboxAction("processGmailMessage", row, "Process Anyway");
+                    }
+                }.bind(this)
+            });
         },
 
         onAfterClose: function () {

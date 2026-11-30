@@ -161,3 +161,68 @@ export function composeFailureEmail({ failure, order, customer, items = [], emai
 
     return { subject, text, html };
 }
+
+/** Internal e-mail about a Gmail intake problem that left no inbound order behind. */
+const INTAKE_PROBLEM_TYPES = {
+    ATTACHMENT_REJECTED: {
+        subject: 'E-mail attachment rejected',
+        title: 'An attachment of a PO e-mail was rejected and not processed',
+        status: 'REJECTED - no purchase order created from this attachment',
+        action: 'Check the attachment in Gmail. If it is a purchase order, ask the sender for a readable PDF, Excel (.xlsx) or CSV file, '
+            + 'or upload a corrected file in the app.',
+    },
+    EMAIL_FAILED: {
+        subject: 'E-mail could not be processed',
+        title: 'A PO e-mail could not be downloaded or processed after the maximum number of attempts',
+        status: 'FAILED - no purchase order created; the e-mail is still in Gmail',
+        action: 'Open Gmail > Inbox in the app and click Retry once the cause is resolved (e.g. Gmail reachable again). '
+            + 'Already processed attachments are not processed twice.',
+    },
+};
+
+/**
+ * @param {{type:'ATTACHMENT_REJECTED'|'EMAIL_FAILED', email:{sender?:string, subject?:string, receivedAt?:string, mailbox?:string},
+ *          attachments?:Array<{fileName:string, reason:string}>, reason:string, at:string, gmailMessageId:string}} input
+ * @returns {{subject:string, text:string, html:string}}
+ */
+export function composeIntakeProblemEmail({ type, email = {}, attachments = [], reason, at, gmailMessageId }) {
+    const def = INTAKE_PROBLEM_TYPES[type];
+    const sender = addressOf(email.sender) || oneLine(email.sender) || 'unknown sender';
+    const what = type === 'ATTACHMENT_REJECTED' && attachments[0]?.fileName ? attachments[0].fileName : (oneLine(email.subject) || '(no subject)');
+    const subject = oneLine(`[PO2SO] ${def.subject}: ${what} - ${sender}`).slice(0, 200);
+    const summary = [
+        ['Status', def.status],
+        ['Reason', orDash(reason)],
+        ['E-mail from', orDash(email.sender)],
+        ['E-mail subject', orDash(email.subject)],
+        ['E-mail received', formatUtc(email.receivedAt)],
+        ['Mailbox', orDash(email.mailbox)],
+        ['Gmail message ID', orDash(gmailMessageId)],
+        ['Detected at', formatUtc(at)],
+    ];
+    const header = ['Attachment', 'Reason'];
+    const rows = attachments.map((a) => [orDash(a.fileName), orDash(a.reason)]);
+    const text = [
+        `${def.title}.`,
+        '',
+        ...padRows(summary),
+        '',
+        `Attachments (${rows.length}):`,
+        ...(rows.length ? rows.map((r) => `  ${r.map(oneLine).join(' | ')}`) : ['  -']),
+        '',
+        `Next step: ${def.action}`,
+        '',
+        'This is an automated message from PO-to-Sales-Order. Each problem is reported once.',
+    ].join('\n');
+    const html = [
+        '<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#1d2d3e">',
+        `<h2 style="color:#aa0808;margin:0 0 12px">${escapeHtml(def.title)}</h2>`,
+        kvTable(summary),
+        `<h3 style="margin:16px 0 6px">Attachments (${rows.length})</h3>`,
+        rows.length ? gridTable(header, rows) : '<p>-</p>',
+        `<p style="margin-top:16px"><b>Next step:</b> ${escapeHtml(def.action)}</p>`,
+        '<p style="color:#556b82;font-size:12px">This is an automated message from PO-to-Sales-Order. Each problem is reported once.</p>',
+        '</body></html>',
+    ].join('\n');
+    return { subject, text, html };
+}

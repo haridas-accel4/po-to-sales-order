@@ -82,7 +82,8 @@ export function extensionOf(fileName) {
  * characters, extension kept). The file content is still validated by the pipeline.
  */
 export function safeFileName(fileName) {
-    let name = String(fileName ?? '').replace(/[/\\]/g, '_').replace(/[\u0000-\u001f]/g, '').trim();
+    // eslint-disable-next-line no-control-regex -- intentionally strips control characters from attachment names
+    let name =String(fileName ?? '').replace(/[/\\]/g, '_').replace(/[\u0000-\u001f]/g, '').trim();
     if (name.length > 255) {
         const ext = extensionOf(name);
         name = name.slice(0, 255 - (ext.length + 1)) + (ext ? `.${ext}` : '');

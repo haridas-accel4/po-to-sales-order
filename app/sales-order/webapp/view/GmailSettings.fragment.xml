@@ -150,6 +150,12 @@
                                     <ObjectStatus text="{inbox>resultText}" state="{inbox>state}"/>
                                     <Text text="{inbox>resultDetail}" visible="{= !!${inbox>resultDetail} }" maxLines="3"/>
                                     <Link text="Open in Gmail" href="{inbox>gmailUrl}" target="_blank" visible="{= !!${inbox>gmailUrl} }"/>
+                                    <Button text="Retry" icon="sap-icon://refresh" type="Emphasized" visible="{inbox>canRetry}"
+                                        tooltip="Process this e-mail again (it failed after the maximum number of attempts)"
+                                        press=".onInboxRetry" class="sapUiTinyMarginTop"/>
+                                    <Button text="Process Anyway" icon="sap-icon://process" visible="{inbox>canProcessAnyway}"
+                                        tooltip="This e-mail was ignored because it has no purchase-order keyword. Process its PDF / XLSX / CSV attachments as purchase orders."
+                                        press=".onInboxProcessAnyway" class="sapUiTinyMarginTop"/>
                                 </VBox>
                             </cells>
                         </ColumnListItem>
