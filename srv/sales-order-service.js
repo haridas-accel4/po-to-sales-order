@@ -208,6 +208,22 @@ export default class SalesOrderService extends cds.ApplicationService {
             });
         }
 
+        // An SAP material must be a material number, not a unit of measure (e.g. 'PC' typed into
+        // the material field); SAP would reject every order line using such a mapping.
+        this.before(['CREATE', 'UPDATE'], MaterialMappings, async (req) => {
+            if (req.errors || typeof req.data.material !== 'string' || !req.data.material) return;
+            const material = req.data.material.toUpperCase();
+            const units = await SELECT.from(UomMappings).columns('externalUom', 'sapUnit');
+            if (units.some((u) => [u.externalUom, u.sapUnit].some((v) => v && String(v).toUpperCase() === material))) {
+                req.error({
+                    status: 400,
+                    code: 'MATERIAL_IS_UNIT',
+                    target: 'material',
+                    message: `'${req.data.material}' is a unit of measure, not an SAP material number. Enter the material number from SAP (e.g. TG11).`,
+                });
+            }
+        });
+
         // A customer referenced by inbound orders, or the only customer behind material
         // mappings, must stay (it can be deactivated instead).
         this.before('DELETE', Customers, async (req) => {

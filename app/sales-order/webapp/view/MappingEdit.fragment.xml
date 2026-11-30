@@ -36,13 +36,13 @@
                     <Input id="mapCustomerSoldTo" value="{mappingEdit>/draft/soldToParty}" maxLength="10"
                         visible="{= ${mappingEdit>/type} === 'customers' }"
                         valueState="{= ${mappingEdit>/vs/soldToParty} ? 'Error' : 'None' }" valueStateText="{mappingEdit>/vs/soldToParty}"/>
-                    <Label text="Sales Organization" visible="{= ${mappingEdit>/type} === 'customers' }"/>
+                    <Label text="Sales Organization" required="true" visible="{= ${mappingEdit>/type} === 'customers' }"/>
                     <Input value="{mappingEdit>/draft/salesOrganization}" maxLength="4" visible="{= ${mappingEdit>/type} === 'customers' }"
                         valueState="{= ${mappingEdit>/vs/salesOrganization} ? 'Error' : 'None' }" valueStateText="{mappingEdit>/vs/salesOrganization}"/>
-                    <Label text="Distribution Channel" visible="{= ${mappingEdit>/type} === 'customers' }"/>
+                    <Label text="Distribution Channel" required="true" visible="{= ${mappingEdit>/type} === 'customers' }"/>
                     <Input value="{mappingEdit>/draft/distributionChannel}" maxLength="2" visible="{= ${mappingEdit>/type} === 'customers' }"
                         valueState="{= ${mappingEdit>/vs/distributionChannel} ? 'Error' : 'None' }" valueStateText="{mappingEdit>/vs/distributionChannel}"/>
-                    <Label text="Division" visible="{= ${mappingEdit>/type} === 'customers' }"/>
+                    <Label text="Division" required="true" visible="{= ${mappingEdit>/type} === 'customers' }"/>
                     <Input value="{mappingEdit>/draft/division}" maxLength="2" visible="{= ${mappingEdit>/type} === 'customers' }"
                         valueState="{= ${mappingEdit>/vs/division} ? 'Error' : 'None' }" valueStateText="{mappingEdit>/vs/division}"/>
                     <Label text="Identifiers" visible="{= ${mappingEdit>/type} === 'customers' }"/>

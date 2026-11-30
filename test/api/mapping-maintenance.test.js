@@ -47,7 +47,7 @@ const codes = (o) => o.issues.map((i) => i.code).sort();
 describe('Mapping maintenance (UI request sequence)', () => {
     describe('add and edit each mapping type', () => {
         test('customers', async () => {
-            const draft = { ...logic.newDraft('customers'), customerId: 'UMBRELLA', customerName: ' Umbrella Corp ', soldToParty: '0010100010', salesOrganization: '1010' };
+            const draft = { ...logic.newDraft('customers'), customerId: 'UMBRELLA', customerName: ' Umbrella Corp ', soldToParty: '0010100010', salesOrganization: '1010', distributionChannel: '10', division: '00' };
             const created = (await saveLikeUi('customers', draft)).data;
             assert.deepEqual([created.customerId, created.customerName, created.active], ['UMBRELLA', 'Umbrella Corp', true]);
 
@@ -79,7 +79,7 @@ describe('Mapping maintenance (UI request sequence)', () => {
     describe('duplicates are rejected, never silently overwritten', () => {
         test('adding an existing key -> 409 with the field as target; existing row unchanged', async () => {
             for (const [type, draft, field] of [
-                ['customers', { customerId: 'ACME', customerName: 'Other', soldToParty: '0010100001' }, 'customerId'],
+                ['customers', { customerId: 'ACME', customerName: 'Other', soldToParty: '0010100001', salesOrganization: '1010', distributionChannel: '10', division: '00' }, 'customerId'],
                 ['materials', { soldToParty: '0010100001', customerMaterial: 'acme-bolt-10', material: 'XX' }, 'customerMaterial'],
                 ['uoms', { externalUom: 'Pcs', sapUnit: 'XX' }, 'externalUom'],
             ]) {
@@ -99,13 +99,13 @@ describe('Mapping maintenance (UI request sequence)', () => {
         });
 
         test('deleting the only customer behind material mappings -> 409; shared sold-to party -> allowed', async () => {
-            await POST(`${SRV}/Customers`, { customerId: 'HOOLI', customerName: 'Hooli', soldToParty: '0010100020' });
+            await POST(`${SRV}/Customers`, { customerId: 'HOOLI', customerName: 'Hooli', soldToParty: '0010100020', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             await POST(`${SRV}/MaterialMappings`, { soldToParty: '0010100020', customerMaterial: 'H-1', material: 'TG11' });
             const err = await expectError(DELETE(`${SRV}/Customers('HOOLI')`), 409);
             assert.match(err.message, /only customer with sold-to party 0010100020.*1 material mapping/);
 
             // a second customer ID for the same sold-to party may be deleted
-            await POST(`${SRV}/Customers`, { customerId: 'HOOLI-EU', customerName: 'Hooli EU', soldToParty: '0010100020' });
+            await POST(`${SRV}/Customers`, { customerId: 'HOOLI-EU', customerName: 'Hooli EU', soldToParty: '0010100020', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             assert.equal((await DELETE(`${SRV}/Customers('HOOLI-EU')`)).status, 204);
             assert.equal((await GET(`${SRV}/MaterialMappings?$filter=soldToParty eq '0010100020'`)).data.value.length, 1);
         });
@@ -117,10 +117,10 @@ describe('Mapping maintenance (UI request sequence)', () => {
             assert.equal((await GET(`${SRV}/Customers('HOOLI')`)).data.soldToParty, '0010100020');
 
             // allowed when no mappings would be orphaned
-            await POST(`${SRV}/Customers`, { customerId: 'PIEDPIPER', customerName: 'Pied Piper', soldToParty: '0010100030' });
+            await POST(`${SRV}/Customers`, { customerId: 'PIEDPIPER', customerName: 'Pied Piper', soldToParty: '0010100030', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             assert.equal((await PATCH(`${SRV}/Customers('PIEDPIPER')`, { soldToParty: '0010100031' })).data.soldToParty, '0010100031');
             // allowed when another customer still carries the old sold-to party
-            await POST(`${SRV}/Customers`, { customerId: 'HOOLI-US', customerName: 'Hooli US', soldToParty: '0010100020' });
+            await POST(`${SRV}/Customers`, { customerId: 'HOOLI-US', customerName: 'Hooli US', soldToParty: '0010100020', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             assert.equal((await PATCH(`${SRV}/Customers('HOOLI-US')`, { soldToParty: '0010100021' })).status, 200);
         });
     });

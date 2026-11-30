@@ -21,9 +21,9 @@ sap.ui.define([], function () {
                 { name: "customerId", label: "Customer ID", maxLength: 20, required: true },
                 { name: "customerName", label: "Customer Name", maxLength: 100, required: true },
                 { name: "soldToParty", label: "Sold-to Party", maxLength: 10, required: true },
-                { name: "salesOrganization", label: "Sales Organization", maxLength: 4 },
-                { name: "distributionChannel", label: "Distribution Channel", maxLength: 2 },
-                { name: "division", label: "Division", maxLength: 2 },
+                { name: "salesOrganization", label: "Sales Organization", maxLength: 4, required: true },
+                { name: "distributionChannel", label: "Distribution Channel", maxLength: 2, required: true },
+                { name: "division", label: "Division", maxLength: 2, required: true },
                 { name: "identifiers", label: "Identifiers", maxLength: 1000 }
             ]
         },

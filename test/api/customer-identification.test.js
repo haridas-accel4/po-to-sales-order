@@ -54,7 +54,7 @@ describe('Customer identification', () => {
         assert.match(e.message, /too short/);
         e = await expectError(setIdentifiers('GLOBEX', 'Globex Corporation\nDE154512324'), 409);
         assert.match(e.message, /'DE154512324' is already used by customer 'ACME'/);
-        e = await expectError(POST(`${SRV}/Customers`, { customerId: 'NEW', customerName: 'New', soldToParty: '0010100001', identifiers: '0010-4110-10' }), 409);
+        e = await expectError(POST(`${SRV}/Customers`, { customerId: 'NEW', customerName: 'New', soldToParty: '0010100001', salesOrganization: '1010', distributionChannel: '10', division: '00', identifiers: '0010-4110-10' }), 409);
         assert.match(e.message, /already used by customer 'ACME'/);
         await setIdentifiers('GLOBEX', 'Globex Corporation\nglobex.example');
     });
