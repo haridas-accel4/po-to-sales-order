@@ -20,7 +20,8 @@ describe('Mapping maintenance logic (frontend)', () => {
     });
 
     test('validateDraft: required fields and max lengths per type', () => {
-        assert.deepEqual(Object.keys(logic.validateDraft('customers', logic.newDraft('customers'))).sort(), ['customerId', 'customerName', 'soldToParty']);
+        assert.deepEqual(Object.keys(logic.validateDraft('customers', logic.newDraft('customers'))).sort(),
+            ['customerId', 'customerName', 'distributionChannel', 'division', 'salesOrganization', 'soldToParty']);
         assert.deepEqual(Object.keys(logic.validateDraft('materials', { soldToParty: '1', customerMaterial: ' ', material: '' })).sort(), ['customerMaterial', 'material']);
         assert.match(logic.validateDraft('uoms', { externalUom: 'BOX', sapUnit: 'CARTON' }).sapUnit, /maximum 3/);
         assert.deepEqual(logic.validateDraft('uoms', { externalUom: 'BOX', sapUnit: 'BOX' }), {});

@@ -59,7 +59,7 @@ describe('Mapping API protections', () => {
         });
 
         test('duplicate customer ID', async () => {
-            const err = await expectError(POST(`${SRV}/Customers`, { customerId: 'ACME', customerName: 'Copy', soldToParty: '0010100001' }), 409);
+            const err = await expectError(POST(`${SRV}/Customers`, { customerId: 'ACME', customerName: 'Copy', soldToParty: '0010100001', salesOrganization: '1010', distributionChannel: '10', division: '00' }), 409);
             assert.equal(err.target, 'customerId');
             assert.match(err.message, /Customer for Customer ID 'ACME' already exists/);
             assert.equal((await GET(`${SRV}/Customers('ACME')`)).data.customerName, 'ACME Industries Ltd.');
@@ -105,9 +105,13 @@ describe('Mapping API protections', () => {
             await expectError(PATCH(`${SRV}/MaterialMappings(soldToParty='0010100001',customerMaterial='ACME-NUT-10')`, { material: ' ' }), 400);
         });
 
-        test('customer: name and sold-to party are required', async () => {
+        test('customer: name, sold-to party and sales area are required', async () => {
             const err = await expectError(POST(`${SRV}/Customers`, { customerId: 'NEWC' }), 400);
-            assert.deepEqual(targets(err), ['customerName', 'soldToParty']);
+            assert.deepEqual(targets(err), ['customerName', 'distributionChannel', 'division', 'salesOrganization', 'soldToParty']);
+            const noDivision = await expectError(POST(`${SRV}/Customers`, { customerId: 'NEWC', customerName: 'New', soldToParty: '0010100066', salesOrganization: '1010', distributionChannel: '10' }), 400);
+            assert.deepEqual(targets(noDivision), ['division']);
+            await expectError(PATCH(`${SRV}/Customers('ACME')`, { salesOrganization: ' ' }), 400);
+            assert.equal((await GET(`${SRV}/Customers('ACME')`)).data.salesOrganization, '1010');
             await expectError(PATCH(`${SRV}/Customers('ACME')`, { soldToParty: '' }), 400);
             assert.equal((await GET(`${SRV}/Customers('ACME')`)).data.soldToParty, '0010100001');
         });
@@ -116,6 +120,26 @@ describe('Mapping API protections', () => {
             const err = await expectError(PUT(`${SRV}/UomMappings('PUTNEW')`, { sapUnit: '' }), 400);
             assert.equal(err.target, 'sapUnit');
             await expectError(PUT(`${SRV}/MaterialMappings(soldToParty='9999999999',customerMaterial='PUT-1')`, { material: 'X' }), 400);
+        });
+    });
+
+    describe('the SAP material must not be a unit of measure', () => {
+        test('a unit from the UoM mappings (any case) is rejected as SAP material, on create and update', async () => {
+            for (const material of ['PC', 'pcs', ' Box ']) {
+                const err = await expectError(POST(`${SRV}/MaterialMappings`, { soldToParty: '0010100001', customerMaterial: 'ACME-UNIT-1', material }), 400);
+                assert.equal(err.code, 'MATERIAL_IS_UNIT', material);
+                assert.equal(err.target, 'material');
+                assert.match(err.message, /is a unit of measure, not an SAP material number/);
+            }
+            await expectError(PATCH(`${SRV}/MaterialMappings(soldToParty='0010100001',customerMaterial='ACME-NUT-10')`, { material: 'EA' }), 400);
+            const row = (await GET(`${SRV}/MaterialMappings(soldToParty='0010100001',customerMaterial='ACME-NUT-10')`)).data;
+            assert.equal(row.material, 'TG12');
+        });
+
+        test('real material numbers and other fields are not affected', async () => {
+            await POST(`${SRV}/MaterialMappings`, { soldToParty: '0010100001', customerMaterial: 'ACME-UNIT-2', material: 'TG11' });
+            await PATCH(`${SRV}/MaterialMappings(soldToParty='0010100001',customerMaterial='ACME-UNIT-2')`, { description: 'Bolt' });
+            assert.equal((await GET(`${SRV}/MaterialMappings(soldToParty='0010100001',customerMaterial='ACME-UNIT-2')`)).data.material, 'TG11');
         });
     });
 
@@ -148,7 +172,7 @@ describe('Mapping API protections', () => {
         });
 
         test('unreferenced customer can still be deleted', async () => {
-            await POST(`${SRV}/Customers`, { customerId: 'TEMP', customerName: 'Temporary', soldToParty: '0010100077' });
+            await POST(`${SRV}/Customers`, { customerId: 'TEMP', customerName: 'Temporary', soldToParty: '0010100077', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             const res = await DELETE(`${SRV}/Customers('TEMP')`);
             assert.equal(res.status, 204);
         });
@@ -165,7 +189,7 @@ describe('Mapping API protections', () => {
             res = await PATCH(`${SRV}/UomMappings('CTN')`, { sapUnit: 'BOX' });
             assert.equal(res.data.sapUnit, 'BOX');
 
-            res = await POST(`${SRV}/Customers`, { customerId: 'INITECH', customerName: 'Initech', soldToParty: '0010100005', salesOrganization: '1010' });
+            res = await POST(`${SRV}/Customers`, { customerId: 'INITECH', customerName: 'Initech', soldToParty: '0010100005', salesOrganization: '1010', distributionChannel: '10', division: '00' });
             assert.equal(res.status, 201);
             res = await POST(`${SRV}/MaterialMappings`, { soldToParty: '0010100005', customerMaterial: 'IN-500', material: 'TG12', description: 'Nut' });
             assert.equal(res.status, 201);

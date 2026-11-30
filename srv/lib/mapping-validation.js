@@ -12,7 +12,8 @@ export const MAPPING_RULES = {
     Customers: {
         label: 'Customer',
         keys: ['customerId'],
-        required: ['customerId', 'customerName', 'soldToParty'],
+        // the sales area is mandatory for every sales order in SAP, so it is required here as well
+        required: ['customerId', 'customerName', 'soldToParty', 'salesOrganization', 'distributionChannel', 'division'],
         text: ['customerId', 'customerName', 'soldToParty', 'salesOrganization', 'distributionChannel', 'division', 'identifiers'],
         caseInsensitiveKey: false, // matched exactly by the pipeline
     },
@@ -36,6 +37,9 @@ const FIELD_LABELS = {
     customerId: 'Customer ID',
     customerName: 'Customer name',
     soldToParty: 'Sold-to party',
+    salesOrganization: 'Sales organization',
+    distributionChannel: 'Distribution channel',
+    division: 'Division',
     customerMaterial: 'Customer material',
     material: 'SAP material',
     externalUom: 'External UoM',
