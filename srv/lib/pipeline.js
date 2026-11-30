@@ -104,8 +104,8 @@ export async function ingestDocument({ source = 'UPLOAD', fileName, mimeType, bu
 }
 
 /**
- * Status e-mails for an order that stopped at intake (the notification module decides who
- * is told: today only for e-mailed POs). Later review edits do not e-mail again.
+ * Status e-mails for an order that cannot become a sales order (the notification module decides
+ * who is told: the internal team and the sender of an e-mailed PO). Duplicates are suppressed there.
  */
 async function notifyIntakeException(orderId, status) {
     const { InboundIssues } = db();
@@ -114,6 +114,15 @@ async function notifyIntakeException(orderId, status) {
     const type = status === 'NEEDS_REVIEW' ? 'NEEDS_REVIEW'
         : errors.some((i) => i.code === 'DUPLICATE_PO') ? 'DUPLICATE_PO' : 'EXTRACTION_FAILED';
     notifyOrderEvent({ orderId, type, messages: errors.map((i) => (i.lineNumber ? `Line ${i.lineNumber}: ` : '') + i.message) });
+}
+
+/**
+ * After a re-validation outside of intake (review Save / Revalidate / Resubmit, reprocess, bulk
+ * revalidation): send the same status e-mails as at intake when the order has newly stopped,
+ * i.e. its status changed to NEEDS_REVIEW or FAILED. Repeated runs with the same result send nothing.
+ */
+export async function notifyNewFailure(orderId, previousStatus, status) {
+    if ((status === 'NEEDS_REVIEW' || status === 'FAILED') && status !== previousStatus) await notifyIntakeException(orderId, status);
 }
 
 /**

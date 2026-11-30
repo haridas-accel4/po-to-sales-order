@@ -1,11 +1,12 @@
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import cds from '@sap/cds';
-import { getNotificationConfig, configProblems, addressOf, allowSendingInTests, DEFAULT_RECIPIENT } from '../../srv/lib/notifications/config.js';
+import { getNotificationConfig, configProblems, addressOf, allowSendingInTests } from '../../srv/lib/notifications/config.js';
 import { composeFailureEmail, formatUtc } from '../../srv/lib/notifications/failure-email.js';
+import { composeUnderReviewEmail, customerFailureCategory } from '../../srv/lib/notifications/status-email.js';
 import { buildMessage, encodeHeader } from '../../srv/lib/notifications/mime.js';
 import { sendMail, isTransientMailError, dotStuff, SmtpError } from '../../srv/lib/notifications/smtp-client.js';
-import { dedupKeyOf } from '../../srv/lib/notifications/index.js';
+import { dedupKeyOf, customerRecipient } from '../../srv/lib/notifications/index.js';
 import { startFakeSmtp, parseMail } from '../support/fake-smtp.js';
 
 const ENV_KEYS = ['SO_FAILURE_EMAIL_ENABLED', 'SO_FAILURE_EMAIL_TO', 'SO_FAILURE_EMAIL_FROM',
@@ -46,11 +47,11 @@ describe('failure notification config', () => {
         assert.equal(getNotificationConfig().enabled, true);
     });
 
-    test('default recipient is haridas.shinde@accel4.com, enabled, STARTTLS on 587', () => {
-        withEnv({});
+    test('no default recipient: without SO_FAILURE_EMAIL_TO nothing can be sent and the reason is reported; enabled, STARTTLS on 587', () => {
+        withEnv({ SMTP_HOST: 'smtp.x.example', SO_FAILURE_EMAIL_FROM: 'bot@x.example' });
         const c = getNotificationConfig();
-        assert.equal(DEFAULT_RECIPIENT, 'haridas.shinde@accel4.com');
-        assert.deepEqual(c.recipients, ['haridas.shinde@accel4.com']);
+        assert.deepEqual(c.recipients, []);
+        assert.deepEqual(configProblems(c), ['SO_FAILURE_EMAIL_TO is not set (there is no default internal recipient)']);
         assert.equal(c.enabled, true);
         assert.equal(c.smtp.port, 587);
         assert.equal(c.smtp.secure, false);
@@ -260,5 +261,140 @@ describe('Reply headers (customer e-mails)', () => {
     });
     test('invalid Reply-To is rejected', () => {
         assert.throws(() => buildMessage({ ...base, replyTo: 'not an address' }), /reply-to/);
+    });
+});
+
+describe('customer recipient safeguards (who gets the "under review" reply)', () => {
+    const config = { customerEmails: true, from: 'Sales <haridas.shinde@accel4.com>', smtp: { user: 'haridas.shinde@accel4.com' } };
+    const recipient = (sender, overrides = {}) => customerRecipient({
+        order: { source: 'EMAIL', ...overrides.order },
+        email: { mailbox: 'dev.sales@accel4.com', sender },
+    }, { ...config, ...overrides.config });
+
+    test('a valid external sender gets the reply, also when the customer is unknown', () => {
+        assert.deepEqual(recipient('Buyer <buyer@customer.example>'), { address: 'buyer@customer.example', reason: null });
+        assert.equal(recipient('Haridas Shinde <haridasshinde314@gmail.com>').address, 'haridasshinde314@gmail.com');
+    });
+
+    test('invalid addresses, our own accounts and our own domain get no reply', () => {
+        assert.match(recipient('not an address').reason, /no valid sender address/);
+        assert.match(recipient('x@y.example\r\nBcc: evil@z.example').reason, /no valid sender address/);
+        for (const own of ['dev.sales@accel4.com', 'haridas.shinde@accel4.com', 'DEV.SALES@ACCEL4.COM']) {
+            assert.match(recipient(own).reason, /own mailbox/, own);
+        }
+        assert.match(recipient('Colleague <dev.salesops@accel4.com>').reason, /internal address \(accel4\.com\)/);
+        // a public provider is never treated as our own domain, even if one of our accounts uses it
+        const gmailSender = { config: { from: 'po-desk@gmail.com', smtp: { user: 'po-desk@gmail.com' } } };
+        assert.equal(recipient('buyer@gmail.com', gmailSender).address, 'buyer@gmail.com');
+    });
+
+    test('no-reply and system mailboxes get no reply', () => {
+        for (const sender of ['noreply@vendor.example', 'no-reply@vendor.example', 'No_Reply+po@vendor.example', 'donotreply@vendor.example',
+            'do-not-reply@vendor.example', 'mailer-daemon@vendor.example', 'postmaster@vendor.example', 'bounces@vendor.example']) {
+            assert.match(recipient(sender).reason, /no-reply address/, sender);
+        }
+        assert.equal(recipient('noreplyhandler.team@vendor.example').reason, null, 'only whole no-reply names');
+    });
+
+    test('uploaded POs and switched-off customer e-mails: no reply', () => {
+        assert.deepEqual(recipient('buyer@customer.example', { order: { source: 'UPLOAD' } }), { address: null, reason: null });
+        assert.match(recipient('buyer@customer.example', { config: { customerEmails: false } }).reason, /switched off/);
+    });
+});
+
+describe('customer e-mail when a PO did not become a sales order', () => {
+    const email = { subject: 'Purchase Order 4500000227', receivedAt: '2026-11-30T11:54:38Z' };
+    const compose = (failureType, issues = [], po = '4500000227', mail = email) =>
+        composeUnderReviewEmail({ order: { customerPoNumber: po }, email: mail, signature: 'Customer Service', failureType, issues });
+    const STATUS = 'Current status: Sales order not created.';
+    // nothing internal may reach the customer: codes, field names, SAP / technical wording, IDs
+    const INTERNAL_ONLY = ['SAP', 'HTTP', 'REQUIRED_FIELD', 'NO_ITEMS', 'INVALID_', 'DUPLICATE_PO', 'CUSTOMER_MISSING', 'MATERIAL_UNMAPPED',
+        'customerPoNumber', 'customerMaterial', 'poDate', 'ECONNREFUSED', 'extraction', 'Extraction', 'retry', 'retried'];
+    const assertCustomerSafe = (mail) => {
+        for (const word of INTERNAL_ONLY) {
+            assert.ok(!mail.text.includes(word), `text must not contain ${word}`);
+            assert.ok(!mail.html.includes(word), `html must not contain ${word}`);
+        }
+    };
+
+    test('categories by failure and current errors', () => {
+        assert.equal(customerFailureCategory('EXTRACTION_FAILED', [{ code: 'INVALID_TEMPLATE' }]), 'UNREADABLE_FILE');
+        assert.equal(customerFailureCategory('DUPLICATE_PO'), 'DUPLICATE');
+        assert.equal(customerFailureCategory('SAP_DUPLICATE'), 'DUPLICATE');
+        assert.equal(customerFailureCategory('NEEDS_REVIEW', [{ code: 'REQUIRED_FIELD', field: 'poDate' }, { code: 'INVALID_QUANTITY' }]), 'MISSING_INFORMATION');
+        assert.equal(customerFailureCategory('NEEDS_REVIEW', [{ code: 'NO_ITEMS' }]), 'MISSING_INFORMATION');
+        assert.equal(customerFailureCategory('NEEDS_REVIEW', [{ code: 'INVALID_QUANTITY' }]), 'INVALID_INFORMATION');
+        assert.equal(customerFailureCategory('NEEDS_REVIEW', [{ code: 'INVALID_DELIVERY_DATE' }]), 'INVALID_INFORMATION');
+        assert.equal(customerFailureCategory('NEEDS_REVIEW', [{ code: 'CUSTOMER_MISSING' }, { code: 'MATERIAL_UNMAPPED' }]), 'INTERNAL_REVIEW');
+        assert.equal(customerFailureCategory('SAP_REJECTED', [{ code: 'SAP_ERROR' }]), 'NOT_ACCEPTED');
+        assert.equal(customerFailureCategory('SAP_UNAVAILABLE'), 'TEMPORARY_ISSUE');
+    });
+
+    test('file could not be read: status, reason and "resend in a readable format"', () => {
+        const mail = compose('EXTRACTION_FAILED', [{ code: 'INVALID_TEMPLATE' }], null, { subject: '', receivedAt: null });
+        assert.equal(mail.subject, 'Update on Your Purchase Order');
+        assert.match(mail.text, /^Hello,\n\nThank you for submitting your purchase order\./);
+        assert.ok(mail.text.includes('We were unable to create a sales order because the attached purchase order file could not be read successfully.'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('Please check the attached file and resend your purchase order in a readable format'));
+        assert.match(mail.text, /Kind regards,\nCustomer Service$/);
+        assertCustomerSafe(mail);
+    });
+
+    test('duplicate: names the PO number and explains what to do', () => {
+        const mail = compose('DUPLICATE_PO', [{ code: 'DUPLICATE_PO', field: 'customerPoNumber' }]);
+        assert.equal(mail.subject, 'Re: Purchase Order 4500000227', 'reply in the original thread');
+        assert.ok(mail.text.includes('a purchase order with the number 4500000227 has already been received from you'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('If this is a new order, please resend it with a new purchase order number.'));
+        assertCustomerSafe(mail);
+    });
+
+    test('missing mandatory information: lists the missing information in plain words', () => {
+        const mail = compose('NEEDS_REVIEW', [{ code: 'REQUIRED_FIELD', field: 'poDate' }, { code: 'REQUIRED_FIELD', field: 'customerMaterial' },
+            { code: 'REQUIRED_FIELD', field: 'customerMaterial' }]);
+        assert.ok(mail.text.includes('required information is missing from your purchase order: purchase order date, material numbers of the items.'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('Please send a corrected purchase order that includes this information.'));
+        assertCustomerSafe(mail);
+        assert.ok(compose('NEEDS_REVIEW', [{ code: 'NO_ITEMS' }]).text.includes('is missing from your purchase order: order items.'));
+    });
+
+    test('validation failure (quantities, dates): asks to check and correct', () => {
+        const mail = compose('NEEDS_REVIEW', [{ code: 'INVALID_QUANTITY', field: 'quantity' }]);
+        assert.ok(mail.text.includes('some details in your purchase order could not be accepted, for example a quantity or a delivery date'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('Please check the quantities and delivery dates'));
+        assertCustomerSafe(mail);
+    });
+
+    test('issues on our side (customer / material not set up): no action asked from the customer', () => {
+        const mail = compose('NEEDS_REVIEW', [{ code: 'CUSTOMER_MISSING', field: 'customerId' }, { code: 'MATERIAL_UNMAPPED', field: 'customerMaterial' }]);
+        assert.ok(mail.text.includes('Your order needs to be checked by our team before a sales order can be created.'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('You do not need to resend it at this point.'));
+        assertCustomerSafe(mail);
+    });
+
+    test('SAP rejection: no SAP message, team follows up', () => {
+        const mail = compose('SAP_REJECTED', [{ code: 'SAP_ERROR' }]);
+        assert.ok(mail.text.includes('the order could not be accepted with its current details'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('Our team is reviewing your order and will contact you if any changes are needed.'));
+        assertCustomerSafe(mail);
+    });
+
+    test('SAP not reachable: temporary issue on our side, no promise of an automatic retry', () => {
+        const mail = compose('SAP_UNAVAILABLE');
+        assert.ok(mail.text.includes('because of a temporary technical issue on our side'));
+        assert.ok(mail.text.includes(STATUS));
+        assert.ok(mail.text.includes('You do not need to resend your purchase order.'));
+        assertCustomerSafe(mail);
+    });
+
+    test('customer content is HTML-escaped', () => {
+        const mail = compose('DUPLICATE_PO', [], 'PO-<b>1</b>');
+        assert.ok(mail.html.includes('PO-&lt;b&gt;1&lt;/b&gt;'));
+        assert.ok(!mail.html.includes('<b>1</b>'));
     });
 });

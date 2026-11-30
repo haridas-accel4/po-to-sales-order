@@ -10,7 +10,11 @@ import cds from '@sap/cds';
  * Read on every call so tests and restarts pick up changes.
  */
 
-export const DEFAULT_RECIPIENT = 'haridas.shinde@accel4.com';
+/*
+ * There is deliberately no default internal recipient: without SO_FAILURE_EMAIL_TO no e-mail is
+ * sent at all and every event logs which setting is missing (see configProblems), so status
+ * e-mails can never reach a personal or unintended address by accident.
+ */
 
 const DEFAULTS = {
     /** Also e-mail when SAP could not be reached (order stays VALIDATED and can be resubmitted). */
@@ -59,7 +63,7 @@ export function getNotificationConfig() {
     const port = Number(env.SMTP_PORT || (secure ? 465 : 587));
     const user = env.SMTP_USER || '';
     const list = (value) => String(value).split(/[,;]/).map((r) => r.trim()).filter(Boolean);
-    const recipients = list(env.SO_FAILURE_EMAIL_TO || DEFAULT_RECIPIENT);
+    const recipients = list(env.SO_FAILURE_EMAIL_TO || '');
 
     return {
         ...DEFAULTS,
@@ -94,7 +98,7 @@ export function configProblems(config = getNotificationConfig()) {
     if (!config.smtp.host) problems.push('SMTP_HOST is not set');
     if (!config.from) problems.push('SO_FAILURE_EMAIL_FROM is not set');
     else if (!addressOf(config.from)) problems.push('SO_FAILURE_EMAIL_FROM is not a valid e-mail address');
-    if (!config.recipients.length) problems.push('SO_FAILURE_EMAIL_TO has no recipient');
+    if (!config.recipients.length) problems.push('SO_FAILURE_EMAIL_TO is not set (there is no default internal recipient)');
     const invalid = config.recipients.filter((r) => !addressOf(r) || addressOf(r) !== r);
     if (invalid.length) problems.push(`SO_FAILURE_EMAIL_TO contains invalid address(es): ${invalid.join(', ')}`);
     const invalidCreated = (config.createdRecipients ?? []).filter((r) => !addressOf(r) || addressOf(r) !== r);

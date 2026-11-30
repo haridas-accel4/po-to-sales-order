@@ -2,7 +2,7 @@ import cds from '@sap/cds';
 import { FileValidationError } from './lib/errors.js';
 import { decodeBase64 } from './lib/file-validation.js';
 import { invalidDates, protectedFieldsIn, PROTECTED_ORDER_FIELDS, PROTECTED_ITEM_FIELDS } from './lib/input-validation.js';
-import { ingestDocument, processInboundOrder, validateInboundOrder, postSalesOrder, FINAL_STATUSES } from './lib/pipeline.js';
+import { ingestDocument, processInboundOrder, validateInboundOrder, postSalesOrder, notifyNewFailure, FINAL_STATUSES } from './lib/pipeline.js';
 import { MAPPING_RULES, trimTextFields, missingRequired, sameKey, conflictMessage } from './lib/mapping-validation.js';
 import * as gmail from './lib/gmail/index.js';
 import { checkSapConnection } from './lib/sap-connection.js';
@@ -44,7 +44,8 @@ export default class SalesOrderService extends cds.ApplicationService {
             if (!order.extractionMethod) {
                 return req.reject(409, 'This order was never extracted successfully; fix the cause and call reprocess() instead.');
             }
-            await validateInboundOrder(order.ID);
+            const { status } = await validateInboundOrder(order.ID);
+            await notifyNewFailure(order.ID, order.status, status);
             return SELECT.one.from(InboundOrders, order.ID);
         });
 
@@ -54,15 +55,17 @@ export default class SalesOrderService extends cds.ApplicationService {
             if (!order.extractionMethod) {
                 return req.reject(409, 'This order was never extracted successfully; fix the cause and call reprocess() instead.');
             }
-            await validateInboundOrder(order.ID);
-            await postSalesOrder(order.ID);
+            const { status } = await validateInboundOrder(order.ID);
+            await notifyNewFailure(order.ID, order.status, status);
+            await postSalesOrder(order.ID); // SAP outcomes are e-mailed by postSalesOrder itself
             return SELECT.one.from(InboundOrders, order.ID);
         });
 
         this.on('reprocess', InboundOrders, async (req) => {
             const order = await loadOrder(req);
             if (!order) return;
-            await processInboundOrder(order.ID);
+            const { status } = await processInboundOrder(order.ID);
+            await notifyNewFailure(order.ID, order.status, status);
             return SELECT.one.from(InboundOrders, order.ID);
         });
 
@@ -96,6 +99,7 @@ export default class SalesOrderService extends cds.ApplicationService {
             const order = parentId && await SELECT.one.from(InboundOrders, parentId).columns('status');
             if (order && FINAL_STATUSES.includes(order.status)) req.reject(409, `Inbound order has status ${order.status} and can no longer be changed.`);
             req._po2soParent = parentId;
+            req._po2soPreviousStatus = order?.status ?? null;
         });
 
         this.before(['CREATE', 'UPDATE'], InboundItems, (req) => {
@@ -104,14 +108,19 @@ export default class SalesOrderService extends cds.ApplicationService {
             }
         });
 
-        // Any correction re-runs mapping + validation so the status never goes stale.
+        // Any correction re-runs mapping + validation so the status never goes stale; a correction
+        // that makes the order newly fail is e-mailed like a failure at intake.
         this.after('UPDATE', InboundOrders, async (_, req) => {
             const ID = req.data.ID ?? req.params[0]?.ID ?? req.params[0];
-            const order = await SELECT.one.from(InboundOrders, ID).columns('extractionMethod');
-            if (order?.extractionMethod) await validateInboundOrder(ID);
+            const order = await SELECT.one.from(InboundOrders, ID).columns('extractionMethod', 'status');
+            if (!order?.extractionMethod) return;
+            const { status } = await validateInboundOrder(ID);
+            await notifyNewFailure(ID, order.status, status);
         });
         this.after(['CREATE', 'UPDATE', 'DELETE'], InboundItems, async (_, req) => {
-            if (req._po2soParent) await validateInboundOrder(req._po2soParent);
+            if (!req._po2soParent) return;
+            const { status } = await validateInboundOrder(req._po2soParent);
+            await notifyNewFailure(req._po2soParent, req._po2soPreviousStatus, status);
         });
 
         this._registerMappingHandlers();
@@ -329,6 +338,7 @@ export default class SalesOrderService extends cds.ApplicationService {
         for (const order of eligible) {
             try {
                 const summary = await validateInboundOrder(order.ID);
+                await notifyNewFailure(order.ID, order.status, summary.status);
                 results.push({ ID: order.ID, customerPoNumber: order.customerPoNumber, previousStatus: order.status,
                     status: summary.status, errorCount: summary.errorCount, error: null });
             } catch (e) {
