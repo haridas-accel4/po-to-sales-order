@@ -1,0 +1,5 @@
+SalesOrganization,DistributionChannel,Customer,Material,MaterialByCustomer,MaterialDescriptionByCustomer
+1010,10,0010100002,TG12,GX-2000,Globex nut M10
+1010,10,0010100002,TG11,GX-DUAL,Globex fastener
+1010,10,0010100002,TG13,GX-DUAL,Globex fastener
+1010,10,0010100002,TG14,TG11,Globex bolt (old)

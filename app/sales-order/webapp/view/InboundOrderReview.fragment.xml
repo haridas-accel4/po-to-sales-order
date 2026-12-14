@@ -152,7 +152,7 @@
                 <OverflowToolbar style="Clear" class="sapUiSmallMarginTop">
                     <Title text="Items ({= ${review>/items}.length })" level="H3"/>
                     <ToolbarSpacer/>
-                    <Text text="SAP Material and SAP UoM are determined from the mapping tables."/>
+                    <Text text="SAP Material comes from the app's mapping or, without one, from a clear match in S/4. SAP UoM comes from the UoM mapping."/>
                 </OverflowToolbar>
                 <ScrollContainer horizontal="true" vertical="false" width="100%">
                     <Table
@@ -182,10 +182,16 @@
                                         liveChange=".onReviewChange"
                                         valueState="{= ${review>vs/customerMaterial/state} || 'None' }"
                                         valueStateText="{review>vs/customerMaterial/text}"/>
-                                    <ObjectStatus
-                                        text="{= ${review>material} || 'Not mapped' }"
-                                        state="{= ${review>material} ? 'None' : 'Warning' }"
-                                        tooltip="From the material mapping (read-only)"/>
+                                    <VBox>
+                                        <ObjectStatus
+                                            text="{= ${review>material} || 'Not mapped' }"
+                                            state="{= ${review>material} ? 'None' : 'Warning' }"
+                                            tooltip="{= ${review>materialSource} === 'S4_CMIR' ? 'From the customer-material info record in S/4 (read-only)' : ${review>materialSource} === 'S4_MATERIAL' ? 'The customer uses this SAP material number; found in S/4 (read-only)' : 'From the material mapping (read-only)' }"/>
+                                        <Text
+                                            text="{= ${review>materialSource} === 'S4_CMIR' ? 'S/4 info record' : ${review>materialSource} === 'S4_MATERIAL' ? 'S/4 material' : ${review>materialSource} === 'APP_MAPPING' ? 'App mapping' : '' }"
+                                            visible="{= !!${review>material} &amp;&amp; !!${review>materialSource} }"
+                                            class="sapUiTinyMarginTop"/>
+                                    </VBox>
                                     <Input
                                         value="{review>description}"
                                         valueLiveUpdate="true"

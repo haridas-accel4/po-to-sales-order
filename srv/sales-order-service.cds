@@ -60,6 +60,7 @@ service SalesOrderService {
         // set when the item is created, never moved to another order afterwards
         @Core.Immutable parent,
         @readonly material,
+        @readonly materialSource,
         @readonly sapUom,
     };
 

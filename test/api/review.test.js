@@ -6,7 +6,7 @@ import { loadUi5Module, reviewLogicUrl } from '../support/load-ui5-module.js';
 
 // Exercises the backend exactly the way the SAPUI5 review dialog does:
 // GET order -> reviewLogic.buildChanges/buildBatch -> JSON $batch -> GET -> revalidate.
-const { GET, POST } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory');
+const { GET, POST } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory', '--with-mocks');
 // These tests cover intake, review and validation: keep orders open instead of posting them to SAP
 // (posting is covered in test/api/sales-order-posting.test.js).
 before(() => { cds.env.po2so.autoPost = false; });

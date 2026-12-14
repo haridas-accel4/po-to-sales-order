@@ -1,10 +1,12 @@
 import cds from '@sap/cds';
 import { issue } from './validation.js';
 import { cleanText } from './text.js';
+import { MATERIAL_SOURCE } from './s4-material-lookup.js';
 
 /**
- * Master-data mapping. Lookups only use the maintained mapping tables;
- * nothing is guessed. Unknown values produce ERROR issues (-> NEEDS_REVIEW).
+ * Master-data mapping. Lookups use the maintained mapping tables and, for materials,
+ * a unique match in S/4 (srv/lib/s4-material-lookup.js); nothing is guessed.
+ * Unknown values produce ERROR issues (-> NEEDS_REVIEW).
  */
 
 const key = (s) => cleanText(s).toUpperCase();
@@ -44,25 +46,61 @@ export async function loadUomMap() {
     return new Map(rows.filter((r) => r.sapUnit).map((r) => [key(r.externalUom), r.sapUnit]));
 }
 
+/** Customer materials of the items that the app's mapping does not cover (to look up in S/4). */
+export function unmappedCustomerMaterials(items, materialMap) {
+    return items.map((it) => it.customerMaterial).filter((m) => cleanText(m) && !materialMap.has(key(m)));
+}
+
 /**
  * Pure mapping of items (customer material -> SAP material, external UoM -> SAP UoM).
- * @returns {{items:object[], issues:object[]}} items with `material` / `sapUom` set (or null)
+ *
+ * SAP material, first match wins:
+ *   1. the app's material mapping (always wins, also over S/4)
+ *   2. the unique match in S/4 (`s4Matches`, from lookupS4Materials)
+ * Otherwise MATERIAL_UNMAPPED (no or no clear match in S/4) or MATERIAL_LOOKUP_FAILED
+ * (`s4Error`: S/4 could not be read) - both ask for a mapping in the app.
+ *
+ * @param {{customerKnown?:boolean, s4Matches?:Map, s4Error?:string|null}} options
+ * @returns {{items:object[], issues:object[]}} items with `material` / `materialSource` / `sapUom` set (or null)
  */
-export function mapItems(items, materialMap, uomMap, { customerKnown = true } = {}) {
+export function mapItems(items, materialMap, uomMap, { customerKnown = true, s4Matches = new Map(), s4Error = null } = {}) {
     const issues = [];
     const mapped = items.map((it) => {
         const lineNumber = it.lineNumber ?? null;
-        const material = it.customerMaterial ? materialMap.get(key(it.customerMaterial)) ?? null : null;
+        const customerMaterial = it.customerMaterial ? key(it.customerMaterial) : '';
+        let material = customerMaterial ? materialMap.get(customerMaterial) ?? null : null;
+        let materialSource = material ? MATERIAL_SOURCE.APP_MAPPING : null;
+        const s4 = customerMaterial && !material ? s4Matches.get(customerMaterial) : null;
+        if (s4?.material) {
+            material = s4.material;
+            materialSource = s4.source;
+        }
         const sapUom = it.customerUom ? uomMap.get(key(it.customerUom)) ?? null : null;
         // without a known customer, material mapping cannot be resolved; the customer issue covers it
-        if (it.customerMaterial && !material && customerKnown) {
-            issues.push(issue('ERROR', 'MATERIAL_UNMAPPED',
-                `Customer material '${it.customerMaterial}' has no SAP material mapping for this customer.`, { field: 'customerMaterial', lineNumber }));
+        if (customerMaterial && !material && customerKnown) {
+            issues.push(unmappedMaterialIssue(it.customerMaterial, s4, s4Error, lineNumber));
         }
         if (it.customerUom && !sapUom) {
             issues.push(issue('ERROR', 'UOM_UNMAPPED', `Unit of measure '${it.customerUom}' has no SAP UoM mapping.`, { field: 'customerUom', lineNumber }));
         }
-        return { ...it, material, sapUom };
+        return { ...it, material, materialSource, sapUom };
     });
     return { items: mapped, issues };
+}
+
+function unmappedMaterialIssue(customerMaterial, s4, s4Error, lineNumber) {
+    const where = { field: 'customerMaterial', lineNumber };
+    if (s4Error) {
+        return issue('ERROR', 'MATERIAL_LOOKUP_FAILED',
+            `Customer material '${customerMaterial}' has no mapping in the app, and S/4 could not be checked for a matching material ` +
+            `(${s4Error}). Revalidate the order when S/4 is reachable, or add a mapping.`, where);
+    }
+    if (s4?.candidates?.length > 1) {
+        return issue('ERROR', 'MATERIAL_UNMAPPED',
+            `Customer material '${customerMaterial}' matches more than one SAP material in S/4 (${s4.candidates.join(', ')}). ` +
+            'Add a mapping to choose the right one.', where);
+    }
+    return issue('ERROR', 'MATERIAL_UNMAPPED',
+        `Customer material '${customerMaterial}' has no mapping in the app and no match in S/4 (no customer-material info record, ` +
+        "and no SAP material with this number in the customer's sales area). Add a mapping.", where);
 }
