@@ -90,6 +90,34 @@ At startup the server logs whether the API is reachable (`[po2so] - Connected to
 or the reason it is not, e.g. HTTP 401). `GET /odata/v4/sales-order/sapStatus()` runs the same check on demand.
 After creating an order the app stores the sales order number returned by SAP and shows it on the PO.
 
+### SAP material of a PO item
+
+A material mapping in the app is only needed where S/4 cannot answer by itself. For each item, first match wins:
+
+1. **Material mapping in the app** (Manage Mappings): always wins, also over S/4.
+2. **Clear match in S/4** for the customer's sold-to party and sales area (`srv/lib/s4-material-lookup.js`):
+   - a customer-material info record (CMIR) for this customer material (`API_CUSTOMER_MATERIAL_SRV`), or
+   - the customer uses our material number: an SAP material with that number is sold in the customer's
+     sales organization and distribution channel and not marked for deletion (`API_PRODUCT_SRV`).
+
+   Two or more CMIRs for the same customer material, or a CMIR that points to a different material than the
+   one with the same number, is not a clear match.
+3. Otherwise the order goes to **Needs Review** with `MATERIAL_UNMAPPED`. The message says whether S/4 has no
+   match or several. **Add Mapping** on the issue creates the mapping and revalidates the order. If S/4 could not
+   be read, the issue is `MATERIAL_LOOKUP_FAILED`: revalidate later, or add a mapping.
+
+The review screen shows each item's source (App mapping / S/4 info record / S/4 material). S/4 is only called
+for items without an app mapping.
+
+Both APIs use the same host and user as the Sales Order API: locally derived from `S4_SALES_ORDER_API_URL`
+(override with `S4_PRODUCT_API_URL` / `S4_CUSTOMER_MATERIAL_API_URL`), in production the destination
+`S4HC_SALES` with their own paths. The communication user needs communication arrangements for
+**SAP_COM_0009** (Product Integration, `API_PRODUCT_SRV`) and the scenario that contains
+`API_CUSTOMER_MATERIAL_SRV` (likely **SAP_COM_0134**, Customer Material Info Record Integration; check the API's
+page on the SAP Business Accelerator Hub). Without these the lookup returns HTTP 403 and unmapped items get
+`MATERIAL_LOOKUP_FAILED`. Under `npm test` and without credentials, both APIs are mocked with
+`test/data/API_PRODUCT_SRV-*.csv` and `test/data/API_CUSTOMER_MATERIAL_SRV-*.csv`.
+
 ## Order Status E-mails
 
 - **Internal exceptions**: when SAP sales order creation fails (SAP rejects the order, the PO already

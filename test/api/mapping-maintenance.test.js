@@ -7,7 +7,7 @@ import { loadUi5Module } from '../support/load-ui5-module.js';
 
 // Exercises the backend with exactly the requests the SAPUI5 mapping maintenance sends
 // (URLs and payloads built by webapp/model/mappingLogic.js).
-const { GET, POST, PATCH, DELETE } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory');
+const { GET, POST, PATCH, DELETE } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory', '--with-mocks');
 // These tests cover intake, review and validation: keep orders open instead of posting them to SAP
 // (posting is covered in test/api/sales-order-posting.test.js).
 before(() => { cds.env.po2so.autoPost = false; });

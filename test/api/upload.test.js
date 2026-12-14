@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import cds from '@sap/cds';
 
 // Always use a fresh in-memory database for tests, never the persistent development db.sqlite
-const { GET, POST, PATCH, DELETE } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory');
+const { GET, POST, PATCH, DELETE } = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory', '--with-mocks');
 // These tests cover intake, review and validation: keep orders open instead of posting them to SAP
 // (posting is covered in test/api/sales-order-posting.test.js).
 before(() => { cds.env.po2so.autoPost = false; });

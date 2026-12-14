@@ -59,6 +59,26 @@
           }
         }
       },
+      "API_PRODUCT_SRV": {
+        "kind": "odata-v2",
+        "model": "srv/external/API_PRODUCT_SRV",
+        "[production]": {
+          "credentials": {
+            "destination": "S4HC_SALES",
+            "path": "/sap/opu/odata/sap/API_PRODUCT_SRV"
+          }
+        }
+      },
+      "API_CUSTOMER_MATERIAL_SRV": {
+        "kind": "odata-v2",
+        "model": "srv/external/API_CUSTOMER_MATERIAL_SRV",
+        "[production]": {
+          "credentials": {
+            "destination": "S4HC_SALES",
+            "path": "/sap/opu/odata/sap/API_CUSTOMER_MATERIAL_SRV"
+          }
+        }
+      },
       "db": {
         "[development]": {
           "kind": "sqlite",

@@ -91,8 +91,13 @@ entity InboundItems : cuid {
     /** Item-level requested delivery date; null = use the order's requestedDeliveryDate */
     requestedDeliveryDate : Date;
 
-    /** Derived from MaterialMappings / UomMappings only - never typed in freely */
+    /**
+     * Derived, never typed in freely: material from MaterialMappings or, without one, from a
+     * unique match in S/4 (srv/lib/s4-material-lookup.js); sapUom from UomMappings
+     */
     material           : String(40);
+    /** Where material came from: APP_MAPPING, S4_CMIR (customer-material info record), S4_MATERIAL (same number) */
+    materialSource     : String(12);
     sapUom             : String(3);
 }
 

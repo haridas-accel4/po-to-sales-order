@@ -4,7 +4,8 @@ import { ExtractionError } from './errors.js';
 import { validateFile } from './file-validation.js';
 import { extractPurchaseOrder, extractDocumentText } from './extraction/index.js';
 import { identifyCustomer } from './customer-identification.js';
-import { mapCustomer, loadMaterialMap, loadUomMap, mapItems } from './mapping.js';
+import { mapCustomer, loadMaterialMap, loadUomMap, mapItems, unmappedCustomerMaterials } from './mapping.js';
+import { lookupS4Materials } from './s4-material-lookup.js';
 import { validateRequiredFields, validateQuantities, validateConfidence, determineStatus, issue } from './validation.js';
 import { connectSalesOrderApi, toSalesOrderPayload, findSalesOrder, createSalesOrder, describeSapError } from './sap-sales-order.js';
 import { notifyOrderEvent } from './notifications/index.js';
@@ -15,7 +16,7 @@ import { notifyOrderEvent } from './notifications/index.js';
  *
  *   ingestDocument()        validate file -> store original -> RECEIVED
  *   processInboundOrder()   extract (deterministic CSV/XLSX, PDF provider) -> EXTRACTED | FAILED
- *   validateInboundOrder()  customer / material / UoM mapping, field, quantity,
+ *   validateInboundOrder()  customer / material (app mapping, else unique S/4 match) / UoM mapping, field, quantity,
  *                           confidence and duplicate checks -> VALIDATED | NEEDS_REVIEW | FAILED
  *   postSalesOrder()        duplicate check in SAP, create through the Sales Order API
  *                           -> CREATED | FAILED (SAP rejected) | VALIDATED (SAP not reachable)
@@ -207,11 +208,13 @@ export async function validateInboundOrder(orderId) {
     issues.push(...validateQuantities(items));
     issues.push(...validateConfidence(order.extractionConfidence, config.minExtractionConfidence));
 
-    // material + UoM mapping
-    const mapped = mapItems(items, await loadMaterialMap(soldToParty), await loadUomMap(), { customerKnown: !!customer });
+    // material + UoM mapping: the app's mappings first, then a unique match in S/4
+    const materialMap = await loadMaterialMap(soldToParty);
+    const { s4Matches, s4Error } = await findMaterialsInS4(orderId, customer, unmappedCustomerMaterials(items, materialMap));
+    const mapped = mapItems(items, materialMap, await loadUomMap(), { customerKnown: !!customer, s4Matches, s4Error });
     issues.push(...mapped.issues);
     for (const it of mapped.items) {
-        await UPDATE(InboundItems, it.ID).with({ material: it.material, sapUom: it.sapUom });
+        await UPDATE(InboundItems, it.ID).with({ material: it.material, materialSource: it.materialSource, sapUom: it.sapUom });
     }
 
     // duplicate prevention: customer PO number + sold-to party
@@ -238,6 +241,22 @@ export async function validateInboundOrder(orderId) {
         status === 'VALIDATED' ? 'Validation passed' : `${errors.length} error(s): ${errors[0]?.message}`,
         { soldToParty, errorMessage });
     return summarize(orderId);
+}
+
+/**
+ * S/4 lookup of the customer materials the app's mapping does not cover. Never throws:
+ * if S/4 cannot be read, `s4Error` says why and those items need review.
+ */
+async function findMaterialsInS4(orderId, customer, customerMaterials) {
+    if (!customer || !customerMaterials.length) return { s4Matches: new Map(), s4Error: null };
+    try {
+        return { s4Matches: await lookupS4Materials(customer, customerMaterials), s4Error: null };
+    } catch (e) {
+        const { httpStatus, messages } = describeSapError(e);
+        const s4Error = `${httpStatus ? `HTTP ${httpStatus}: ` : ''}${messages.join(' ')}`;
+        LOG.error(`Inbound order ${orderId}: S/4 material lookup failed`, e);
+        return { s4Matches: new Map(), s4Error };
+    }
 }
 
 /**

@@ -154,7 +154,7 @@ sap.ui.define([], function () {
         if (!issue || !item) {
             return null;
         }
-        if (issue.code === "MATERIAL_UNMAPPED" && order.soldToParty) {
+        if ((issue.code === "MATERIAL_UNMAPPED" || issue.code === "MATERIAL_LOOKUP_FAILED") && order.soldToParty) {
             return {
                 type: "materials",
                 draft: newDraft("materials", { soldToParty: order.soldToParty, customerMaterial: text(item.customerMaterial), description: text(item.description) }),

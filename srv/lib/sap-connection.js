@@ -1,5 +1,6 @@
 import cds from '@sap/cds';
 import { SAP_SERVICE, connectSalesOrderApi, describeSapError } from './sap-sales-order.js';
+import { PRODUCT_SERVICE, CUSTOMER_MATERIAL_SERVICE } from './s4-material-lookup.js';
 
 const LOG = cds.log('po2so');
 
@@ -14,20 +15,31 @@ const LOG = cds.log('po2so');
  */
 
 /**
- * Point API_SALES_ORDER_SRV at the tenant from the environment. Must run before CAP
- * serves or connects to the service (server.js calls it at load time), otherwise the
- * local mock is used.
+ * Point API_SALES_ORDER_SRV, and the material lookup APIs (API_PRODUCT_SRV,
+ * API_CUSTOMER_MATERIAL_SRV), at the tenant from the environment. Must run before CAP
+ * serves or connects to the services (server.js calls it at load time), otherwise the
+ * local mocks are used.
+ *
+ * The lookup APIs default to the same host as S4_SALES_ORDER_API_URL (its last path
+ * segment replaced by the service name); S4_PRODUCT_API_URL / S4_CUSTOMER_MATERIAL_API_URL
+ * override that. All three use S4_USER / S4_PASSWORD.
  * @returns {boolean} true if remote credentials were applied
  */
 export function applySapCredentialsFromEnv(env = process.env) {
-    const url = env.S4_SALES_ORDER_API_URL?.trim();
+    const url = env.S4_SALES_ORDER_API_URL?.trim().replace(/\/+$/, '');
     if (!url) return false;
-    const requires = cds.env.requires[SAP_SERVICE];
-    if (!requires) throw new Error(`cds.requires.${SAP_SERVICE} is not configured in package.json.`);
-    requires.credentials = {
-        url: url.replace(/\/+$/, ''),
-        ...(env.S4_USER ? { username: env.S4_USER, password: env.S4_PASSWORD ?? '' } : {}),
+    const auth = env.S4_USER ? { username: env.S4_USER, password: env.S4_PASSWORD ?? '' } : {};
+    const sibling = (service) => url.replace(/[^/]+$/, service);
+    const targets = {
+        [SAP_SERVICE]: url,
+        [PRODUCT_SERVICE]: env.S4_PRODUCT_API_URL?.trim().replace(/\/+$/, '') || sibling(PRODUCT_SERVICE),
+        [CUSTOMER_MATERIAL_SERVICE]: env.S4_CUSTOMER_MATERIAL_API_URL?.trim().replace(/\/+$/, '') || sibling(CUSTOMER_MATERIAL_SERVICE),
     };
+    for (const [service, serviceUrl] of Object.entries(targets)) {
+        const requires = cds.env.requires[service];
+        if (!requires) throw new Error(`cds.requires.${service} is not configured in package.json.`);
+        requires.credentials = { url: serviceUrl, ...auth };
+    }
     return true;
 }
 

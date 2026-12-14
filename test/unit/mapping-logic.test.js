@@ -67,6 +67,8 @@ describe('Mapping maintenance logic (frontend)', () => {
             draft: { soldToParty: '0010100001', customerMaterial: 'NEW-PART', material: '', description: 'Part' },
             locked: ['soldToParty', 'customerMaterial'],
         });
+        // S/4 could not be checked: a mapping in the app also solves it
+        assert.equal(logic.draftFromIssue({ code: 'MATERIAL_LOOKUP_FAILED', lineNumber: 20 }, order, item).type, 'materials');
         assert.deepEqual(logic.draftFromIssue({ code: 'UOM_UNMAPPED', lineNumber: 20 }, order, item),
             { type: 'uoms', draft: { externalUom: 'DRUM', sapUnit: '' }, locked: ['externalUom'] });
         // not offered: other issues, unknown customer, missing item

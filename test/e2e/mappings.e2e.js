@@ -23,7 +23,7 @@ const BROWSERS = [
 ].filter(Boolean);
 const executablePath = BROWSERS.find((p) => existsSync(p));
 
-const app = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory');
+const app = cds.test(fileURLToPath(new URL('../..', import.meta.url)), '--in-memory', '--with-mocks');
 // These tests cover intake, review and validation: keep orders open instead of posting them to SAP
 // (posting is covered in test/api/sales-order-posting.test.js).
 before(() => { cds.env.po2so.autoPost = false; });

@@ -497,6 +497,7 @@ sap.ui.define([
                     const source = itemsById[item.ID];
                     return Object.assign(item, {
                         material: source.material || "",
+                        materialSource: source.materialSource || "",
                         sapUom: source.sapUom || "",
                         customerUnitPrice: source.customerUnitPrice === null || source.customerUnitPrice === undefined
                             ? "" : Number(source.customerUnitPrice).toFixed(2),
@@ -674,7 +675,7 @@ sap.ui.define([
             }
         },
 
-        /** "Add Mapping" on a MATERIAL_UNMAPPED / UOM_UNMAPPED issue: create the mapping, then revalidate this order. */
+        /** "Add Mapping" on a MATERIAL_UNMAPPED / MATERIAL_LOOKUP_FAILED / UOM_UNMAPPED issue: create the mapping, then revalidate this order. */
         onReviewAddMapping: async function (event) {
             const issue = event.getSource().getBindingContext("review").getObject();
             const reviewModel = this.getView().getModel("review");
